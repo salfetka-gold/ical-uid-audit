@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ical_uid_audit import InputError, audit, main, parse, render
+from ical_uid_audit import InputError, audit, audit_overlaps, main, parse, render
 
 
 def event(uid="id", name="Private meeting", extra="", start=";VALUE=DATE:20261019"):
@@ -121,6 +121,131 @@ class AuditTest(unittest.TestCase):
                 with contextlib.redirect_stderr(errors):
                     self.assertEqual(main(["stable", bad_path, str(path)]), 2)
                 self.assertNotIn("private", errors.getvalue().lower())
+
+
+class OverlapsTest(unittest.TestCase):
+    def test_same_span_and_changed_end_with_different_uids(self):
+        report = audit_overlaps(
+            file_bytes(
+                event("first", extra="DTEND;VALUE=DATE:20261020\n"),
+                event("second", extra="DTEND;VALUE=DATE:20261020\n"),
+                event(
+                    "third", name="Other private meeting", extra="DTEND;VALUE=DATE:20261021\n"
+                ),
+                event(
+                    "fourth", name="Other private meeting", extra="DTEND;VALUE=DATE:20261022\n"
+                ),
+            )
+        )
+        self.assertEqual(report["eligible_events"], 4)
+        self.assertEqual(
+            report["issues"],
+            [
+                {"kind": "overlap", "refs": [[1, 1], [1, 2]]},
+                {"kind": "overlap", "refs": [[1, 3], [1, 4]]},
+            ],
+        )
+
+    def test_half_open_intervals_and_exact_summary(self):
+        report = audit_overlaps(
+            file_bytes(
+                event("a", extra="DTEND;VALUE=DATE:20261021\n"),
+                event("a", extra="DTEND;VALUE=DATE:20261023\n"),
+                event("b", start=";VALUE=DATE:20261021"),
+                event("c", start=";VALUE=DATE:20261020", name="PRIVATE MEETING"),
+                event("d", start=";VALUE=DATE:20261023"),
+            )
+        )
+        self.assertEqual(report["issues"], [{"kind": "overlap", "refs": [[1, 2], [1, 3]]}])
+
+    def test_default_one_day_duration_and_intersecting_start_dates(self):
+        report = audit_overlaps(
+            file_bytes(
+                event("a", extra="DURATION:P2D\n"),
+                event("b", start=";VALUE=DATE:20261020"),
+                event("c", start=";VALUE=DATE:20261021", extra="DURATION:P1W\n"),
+            )
+        )
+        self.assertEqual(report["eligible_events"], 3)
+        self.assertEqual(report["issues"], [{"kind": "overlap", "refs": [[1, 1], [1, 2]]}])
+
+    def test_skips_events_and_preserves_file_positions(self):
+        report = audit_overlaps(
+            file_bytes(
+                event("a"),
+                event("time", start=":20261019T120000Z"),
+                event("series", extra="RRULE:FREQ=DAILY;COUNT=2\n"),
+                event("cancelled", extra="STATUS:CANCELLED\n"),
+                event("exception", extra="RECURRENCE-ID;VALUE=DATE:20261019\n"),
+                event("date-list", extra="RDATE;VALUE=DATE:20261020\n"),
+                event("bad", extra="DTEND;VALUE=DATE:20261019\n"),
+                event("b"),
+            )
+        )
+        self.assertEqual(report["eligible_events"], 2)
+        self.assertEqual(
+            report["excluded_events"],
+            {"timed": 1, "recurring": 3, "cancelled": 1, "invalid": 1},
+        )
+        self.assertEqual(report["issues"], [{"kind": "overlap", "refs": [[1, 1], [1, 8]]}])
+
+    def test_invalid_events_are_counted_without_hiding_valid_pairs(self):
+        invalid = [
+            event("bad", start=":not-a-date"),
+            event("bad", extra="DTEND:20261020T000000Z\n"),
+            event("bad", extra="DTEND;VALUE=DATE:20261018\n"),
+            event("bad", extra="DTEND;VALUE=DATE:20261020\nDURATION:P1D\n"),
+            event("bad", extra="DURATION:PT12H\n"),
+            event("bad", extra="DURATION:P0D\n"),
+            event("bad", extra="DURATION:-P1D\n"),
+            event("bad", extra="DTEND;VALUE=DATE:20261020\nDTEND;VALUE=DATE:20261021\n"),
+            event(""),
+            event("bad", extra="UID:another\n"),
+            event("bad", name=" "),
+            event("bad", extra="SUMMARY:another\n"),
+            event("bad").replace("DTSTART;VALUE=DATE:20261019\n", ""),
+            event("bad", start=";VALUE=DATE:99991231"),
+        ]
+        report = audit_overlaps(file_bytes(*invalid, event("a"), event("b")))
+        self.assertEqual(report["excluded_events"]["invalid"], len(invalid))
+        self.assertEqual(report["eligible_events"], 2)
+        self.assertEqual(
+            report["issues"],
+            [{"kind": "overlap", "refs": [[1, len(invalid) + 1], [1, len(invalid) + 2]]}],
+        )
+
+    def test_folded_summary_matches_unfolded_unicode(self):
+        report = audit_overlaps(
+            file_bytes(event("a", name="Перевірка\n дати"), event("b", name="Перевіркадати"))
+        )
+        self.assertEqual(len(report["issues"]), 1)
+
+    def test_cli_privacy_and_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            scenarios = [
+                ((), 2),
+                ((event("secret"),), 2),
+                ((event("secret", start=":20261019T120000Z"),), 2),
+                ((event("secret"), event("other", name="Different")), 0),
+                ((event("secret"), event("other")), 1),
+                ((event("secret"), event("other", name="Different"), event("")), 2),
+            ]
+            for events, code in scenarios:
+                path.write_bytes(file_bytes(*events))
+                for flags in ([], ["--json"]):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        self.assertEqual(main(["overlaps", str(path), *flags]), code)
+                    for item in ("secret", "private", "Different", "20261019"):
+                        self.assertNotIn(item, out.getvalue())
+                    self.assertIn("eligible", out.getvalue())
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertEqual(main(["overlaps", str(path), str(path)]), 2)
+                path.write_bytes(b"Invalid private calendar")
+                self.assertEqual(main(["overlaps", str(path)]), 2)
+            self.assertNotIn("private", errors.getvalue().lower())
 
 
 if __name__ == "__main__":

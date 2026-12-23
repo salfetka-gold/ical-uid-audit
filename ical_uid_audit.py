@@ -5,6 +5,8 @@ import json
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 
 from icalendar import Calendar
@@ -37,6 +39,15 @@ class Event:
     signature: tuple | None
 
 
+@dataclass(frozen=True)
+class AllDayEvent:
+    number: int
+    uid: str
+    summary: str
+    start: date
+    end: date
+
+
 def _values(event, name):
     values = event.get(name, [])
     if not isinstance(values, list):
@@ -44,10 +55,20 @@ def _values(event, name):
     return tuple(sorted((v.params.to_ical(), v.to_ical()) for v in values))
 
 
-def parse(data: bytes) -> list[Event]:
+def _calendar(data: bytes) -> Calendar:
     try:
         calendar = Calendar.from_ical(data)
-        if calendar.name != "VCALENDAR" or any(part.errors for part in calendar.walk()):
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
+        raise InputError("could not parse calendar") from exc
+    if calendar.name != "VCALENDAR" or calendar.errors:
+        raise InputError("expected one readable VCALENDAR without parser errors")
+    return calendar
+
+
+def parse(data: bytes) -> list[Event]:
+    try:
+        calendar = _calendar(data)
+        if any(part.errors for part in calendar.walk()):
             raise InputError("expected one readable VCALENDAR without parser errors")
         result = []
         for n, event in enumerate(calendar.walk("VEVENT"), 1):
@@ -66,6 +87,79 @@ def parse(data: bytes) -> list[Event]:
         raise
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
         raise InputError("could not parse calendar") from exc
+
+
+def _all_day_event(event, n: int) -> AllDayEvent | str:
+    if event.errors:
+        return "invalid"
+    if any(
+        isinstance(event.get(field), list)
+        for field in ("UID", "SUMMARY", "DTSTART", "DTEND", "DURATION", "STATUS")
+    ):
+        return "invalid"
+    if str(event.get("STATUS", "")).upper() == "CANCELLED":
+        return "cancelled"
+    if any(field in event for field in ("RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "EXRULE")):
+        return "recurring"
+
+    uid = str(event.get("UID", ""))
+    summary = str(event.get("SUMMARY", ""))
+    if not uid.strip() or not summary.strip() or "DTSTART" not in event:
+        return "invalid"
+    try:
+        start = event.decoded("DTSTART")
+        if isinstance(start, datetime):
+            return "timed"
+        if not isinstance(start, date):
+            return "invalid"
+        if "DTEND" in event and "DURATION" in event:
+            return "invalid"
+        if "DTEND" in event:
+            end = event.decoded("DTEND")
+            if not isinstance(end, date) or isinstance(end, datetime):
+                return "invalid"
+        else:
+            duration = event.decoded("DURATION", timedelta(days=1))
+            if (
+                not isinstance(duration, timedelta)
+                or duration.days <= 0
+                or duration.seconds
+                or duration.microseconds
+            ):
+                return "invalid"
+            end = start + duration
+        if end <= start:
+            return "invalid"
+        return AllDayEvent(n, uid, summary, start, end)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+        return "invalid"
+
+
+def audit_overlaps(data: bytes) -> dict:
+    calendar = _calendar(data)
+    groups = defaultdict(list)
+    excluded = dict.fromkeys(("timed", "recurring", "cancelled", "invalid"), 0)
+    events = calendar.walk("VEVENT")
+    for n, event in enumerate(events, 1):
+        candidate = _all_day_event(event, n)
+        if isinstance(candidate, str):
+            excluded[candidate] += 1
+        else:
+            groups[candidate.summary].append(candidate)
+
+    issues = []
+    for group in groups.values():
+        for a, b in combinations(group, 2):
+            if a.uid != b.uid and a.start < b.end and b.start < a.end:
+                issues.append({"kind": "overlap", "refs": [[1, a.number], [1, b.number]]})
+    issues.sort(key=lambda issue: issue["refs"])
+    return {
+        "mode": "overlaps",
+        "events": [len(events)],
+        "eligible_events": len(events) - sum(excluded.values()),
+        "excluded_events": excluded,
+        "issues": issues,
+    }
 
 
 def audit(mode: str, feeds: list[list[Event]]) -> dict:
@@ -130,6 +224,11 @@ def render(report: dict) -> str:
             f"matched pairs {report['compared']} | ambiguous groups {report['ambiguous_groups']}"
             f" | missing summary/start {report['excluded_events']}"
         )
+    elif report["mode"] == "overlaps":
+        excluded = ", ".join(
+            f"{reason} {count}" for reason, count in report["excluded_events"].items()
+        )
+        rows.append(f"eligible events {report['eligible_events']} | excluded: {excluded}")
     for item in report["issues"]:
         rows.append(
             item["kind"] + "  " + ", ".join(f"input {i} event {n}" for i, n in item["refs"])
@@ -137,30 +236,43 @@ def render(report: dict) -> str:
     return "\n".join(rows)
 
 
+def _read_input(path, index, parse_input):
+    try:
+        return parse_input(path.read_bytes())
+    except OSError:
+        raise InputError(f"input {index} cannot be read") from None
+    except InputError as exc:
+        raise InputError(f"input {index}: {exc}") from None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
-        choices=["disjoint", "stable"],
-        help="disjoint for separate feeds, stable for two versions of one feed",
+        choices=["disjoint", "stable", "overlaps"],
+        help="disjoint for separate feeds, stable for two versions, overlaps for one feed",
     )
     parser.add_argument("files", nargs="+", type=Path, help="local .ics snapshots")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     args = parser.parse_args(argv)
-    feeds = []
     try:
-        for i, path in enumerate(args.files, 1):
-            try:
-                feeds.append(parse(path.read_bytes()))
-            except OSError:
-                raise InputError(f"input {i} cannot be read") from None
-            except InputError as exc:
-                raise InputError(f"input {i}: {exc}") from None
-        report = audit(args.mode, feeds)
+        if args.mode == "overlaps":
+            if len(args.files) != 1:
+                raise InputError("use overlaps with exactly one feed")
+            report = _read_input(args.files[0], 1, audit_overlaps)
+        else:
+            feeds = [_read_input(path, i, parse) for i, path in enumerate(args.files, 1)]
+            report = audit(args.mode, feeds)
     except InputError as exc:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True) if args.json else render(report))
+    if (
+        args.mode == "overlaps"
+        and not report["issues"]
+        and (report["eligible_events"] < 2 or report["excluded_events"]["invalid"])
+    ):
+        return 2
     return int(bool(report["issues"]))
 
 

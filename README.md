@@ -1,8 +1,8 @@
 # ical-uid-audit
 
-Catch two mistakes before publishing generated calendar feeds. A combined calendar can reuse IDs from another feed by accident. A generator update can also give existing events new IDs, breaking continuity for subscribers.
+Catch identity mistakes before publishing generated calendar feeds. A combined calendar can reuse IDs from another feed by accident. A generator update can also give existing events new IDs, breaking continuity for subscribers. A single snapshot can contain separate IDs for all-day events with the same summary and overlapping dates.
 
-This command-line tool checks local iCalendar files. Its reports identify each event by its input number and position in that file. They omit event titles, paths and UIDs.
+This command-line tool checks local iCalendar files. Its reports identify each event by its input number and position in that file. They omit event titles, paths, dates and UIDs.
 
 ## Try the example
 
@@ -29,14 +29,30 @@ ical-uid-audit stable examples/combined.ics examples/fixed.ics --json
 
 The first check passes. The second reports one rekeyed event and exits with status 1. For a planned migration, review the changes before replacing the baseline.
 
+To check a single feed, run the synthetic example.
+
+```sh
+ical-uid-audit overlaps examples/overlaps.ics
+```
+
+```text
+overlaps | events per input [4] | findings 2
+eligible events 4 | excluded: timed 0, recurring 0, cancelled 0, invalid 0
+overlap  input 1 event 1, input 1 event 2
+overlap  input 1 event 3, input 1 event 4
+```
+
+The first pair has identical dates. The second pair starts on the same day and ends on different days. Both have different UIDs and produce an exit status of 1.
+
 ## Choose a check
 
 | Mode | Inputs | Findings |
 | --- | --- | --- |
 | `disjoint` | Two or more independent feeds | A UID occurs in multiple feeds. One finding per shared UID. |
 | `stable` | Old and new snapshots of one feed | A uniquely matching event changed its UID. |
+| `overlaps` | One feed | Two non-recurring all-day events have different UIDs, the same summary and intersecting date ranges. One finding per pair. |
 
-Both checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
+The `disjoint` and `stable` checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
 
 Use `disjoint` only if your publishing policy requires independent IDs. Mirrors, shared events and intentionally filtered views may legitimately carry the same UID. A finding calls for review.
 
@@ -46,13 +62,20 @@ The key uses the parsed summary, start, end, duration, location, recurrence iden
 
 Reports count matching pairs, ambiguous groups shared by both snapshots and entries excluded for missing summary or start. Review the matched count. Additions, deletions, different representations of equivalent times and expanded recurrences are outside this check. Only VEVENTs are inspected. Use a separate validator for full RFC compliance.
 
+### How overlaps matching works
+
+The check compares exact parsed SUMMARY text and different UIDs within one VCALENDAR. Each event must have an all-day DTSTART (a DATE value) and a valid effective end. DTEND is exclusive, so an event that ends on the day the next begins does not overlap it. With a DURATION of positive whole days, the effective end is calculated from DTSTART. With neither DTEND nor DURATION, the event lasts one day. Both identical ranges and partially overlapping ranges can yield findings.
+
+Results suggest pairs for review because independent events may legitimately use the same summary and dates. The original feed is read-only. Reports give the total and eligible VEVENT counts along with the excluded counts for timed events, recurring events or exceptions, cancelled events, and invalid events. Invalid events include missing or repeated required fields, parser errors and invalid all-day ranges. The check skips events in those categories and does not expand recurrences or validate all iCalendar properties.
+
 ## CI
 
 ```sh
 ical-uid-audit stable last-release.ics candidate.ics --json > audit.json
+ical-uid-audit overlaps candidate.ics --json > overlap-audit.json
 ```
 
-Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison with no unique matches and no duplicate findings. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
+Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
 
 ## Contributing
 
