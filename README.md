@@ -29,6 +29,19 @@ ical-uid-audit stable examples/combined.ics examples/fixed.ics --json
 
 The first check passes. The second reports one rekeyed event and exits with status 1. For a planned migration, review the changes before replacing the baseline.
 
+Add `--uid-counts` to the stable check to see how the sets of unique UIDs differ.
+
+```sh
+ical-uid-audit stable examples/combined.ics examples/fixed.ics --uid-counts
+```
+
+```text
+stable | events per input [2, 2] | findings 1
+matched pairs 2 | ambiguous groups 0 | missing summary/start 0
+unique UIDs | before 2 | after 2 | added 1 | removed 1 | retained 1
+rekeyed  input 1 event 1, input 2 event 1
+```
+
 To check a single feed, run the synthetic example.
 
 ```sh
@@ -60,7 +73,9 @@ Use `disjoint` only if your publishing policy requires independent IDs. Mirrors,
 
 The key uses the parsed summary, start, end, duration, location, recurrence identifier, recurrence rules, recurrence dates, exclusions and status, including parameters such as TZID. DTSTAMP is ignored. Both snapshots must contain exactly one event for that key. Changed details can prevent a match. Unchanged details can also describe different events.
 
-Reports count matching pairs, ambiguous groups shared by both snapshots and entries excluded for missing summary or start. Review the matched count. Additions, deletions, different representations of equivalent times and expanded recurrences are outside this check. Only VEVENTs are inspected. Use a separate validator for full RFC compliance.
+Reports count matching pairs, ambiguous groups shared by both snapshots and entries excluded for missing summary or start. Review the matched count. Matching pairs does not classify additions, deletions, different representations of equivalent times or expanded recurrences. Only VEVENTs are inspected. Use a separate validator for full RFC compliance.
+
+With `stable --uid-counts`, reports also count unique VEVENT UIDs in the first and second snapshots (`before`, `after`), UIDs present only in the second (`added`), only in the first (`removed`) and in both (`retained`). JSON includes a `uid_counts` object with these five integer fields. Recurrence exceptions and repeated events with the same UID count once per snapshot. All parsed VEVENTs with valid UIDs contribute, even when matching excludes them. Changing a detail such as DTEND can prevent a match while the UID remains retained. UID counts describe snapshot membership. They cannot establish whether an event was deleted, recreated or reimported.
 
 ### How overlaps matching works
 
@@ -71,11 +86,11 @@ Results suggest pairs for review because independent events may legitimately use
 ## CI
 
 ```sh
-ical-uid-audit stable last-release.ics candidate.ics --json > audit.json
+ical-uid-audit stable last-release.ics candidate.ics --uid-counts --json > audit.json
 ical-uid-audit overlaps candidate.ics --json > overlap-audit.json
 ```
 
-Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
+Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
 
 ## Contributing
 

@@ -123,6 +123,170 @@ class AuditTest(unittest.TestCase):
                 self.assertNotIn("private", errors.getvalue().lower())
 
 
+class UidCountsTest(unittest.TestCase):
+    def test_unique_uids_include_recurrences_and_unmatched_events(self):
+        series = event("series", name="Recurring", extra="RRULE:FREQ=DAILY;COUNT=3\n")
+        exception = event(
+            "series", name="Recurring", extra="RECURRENCE-ID;VALUE=DATE:20261020\n"
+        )
+        old_end = event("edited", extra="DTEND;VALUE=DATE:20261020\n")
+        new_end = event("edited", extra="DTEND;VALUE=DATE:20261021\n")
+        excluded = event("excluded").replace("SUMMARY:Private meeting\n", "")
+        first = feed(series, exception, exception, old_end, event("gone", "Removed"), excluded)
+        second = feed(series, exception, new_end, event("new", "Added"), excluded)
+
+        report = audit("stable", [first, second], uid_counts=True)
+        self.assertEqual(
+            report["uid_counts"],
+            {"before": 4, "after": 4, "added": 1, "removed": 1, "retained": 3},
+        )
+        self.assertEqual(report["compared"], 1)
+        self.assertEqual(report["ambiguous_groups"], 1)
+        self.assertEqual(report["excluded_events"], 2)
+        self.assertEqual(report["issues"], [{"kind": "duplicate", "refs": [[1, 2], [1, 3]]}])
+        self.assertEqual(
+            {key: value for key, value in report.items() if key != "uid_counts"},
+            audit("stable", [first, second]),
+        )
+
+    def test_no_matches_and_empty_snapshots(self):
+        scenarios = [
+            ((), (event("secret"),), (0, 1, 1, 0, 0)),
+            ((event("secret"),), (), (1, 0, 0, 1, 0)),
+            ((), (), (0, 0, 0, 0, 0)),
+            (
+                (event("secret", extra="DTEND;VALUE=DATE:20261020\n"),),
+                (event("secret", extra="DTEND;VALUE=DATE:20261021\n"),),
+                (1, 1, 0, 0, 1),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            first, second = Path(d) / "private-a.ics", Path(d) / "private-b.ics"
+            for before, after, counts in scenarios:
+                first.write_bytes(file_bytes(*before))
+                second.write_bytes(file_bytes(*after))
+                args = ["stable", str(first), str(second)]
+                for flags in ([], ["--json"]):
+                    with self.subTest(counts=counts, flags=flags):
+                        out, errors = io.StringIO(), io.StringIO()
+                        with (
+                            contextlib.redirect_stdout(out),
+                            contextlib.redirect_stderr(errors),
+                        ):
+                            self.assertEqual(main([*args, "--uid-counts", *flags]), 2)
+                        self.assertEqual(errors.getvalue(), "")
+                        actual = out.getvalue()
+                        if flags:
+                            report = json.loads(actual)
+                            self.assertEqual(
+                                report["uid_counts"],
+                                dict(
+                                    zip(
+                                        ("before", "after", "added", "removed", "retained"),
+                                        counts,
+                                    )
+                                ),
+                            )
+                            self.assertEqual(report["compared"], 0)
+                            self.assertFalse(report["issues"])
+                        else:
+                            self.assertIn(
+                                "unique UIDs | before {} | after {} | added {} | removed {}"
+                                " | retained {}".format(*counts),
+                                actual,
+                            )
+                            self.assertIn("matched pairs 0", actual)
+                        for private in ("secret", "private", "20261019"):
+                            self.assertNotIn(private, actual.lower())
+                out, errors = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                    self.assertEqual(main([*args, "--json"]), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertTrue(errors.getvalue())
+
+    def test_cli_opt_in_preserves_findings_and_default_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            before, after = Path(d) / "private-a.ics", Path(d) / "private-b.ics"
+            before.write_bytes(file_bytes(event("secret-a")))
+            for uid, status, counts in (
+                (
+                    "secret-a",
+                    0,
+                    {"before": 1, "after": 1, "added": 0, "removed": 0, "retained": 1},
+                ),
+                (
+                    "secret-b",
+                    1,
+                    {"before": 1, "after": 1, "added": 1, "removed": 1, "retained": 0},
+                ),
+            ):
+                after.write_bytes(file_bytes(event(uid)))
+                args = ["stable", str(before), str(after), "--json"]
+                outputs = []
+                for flags in ([], ["--uid-counts"]):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        self.assertEqual(main([*args, *flags]), status)
+                    self.assertNotIn("secret", out.getvalue())
+                    self.assertNotIn("private", out.getvalue().lower())
+                    outputs.append(json.loads(out.getvalue()))
+                self.assertNotIn("uid_counts", outputs[0])
+                self.assertEqual(outputs[1].pop("uid_counts"), counts)
+                self.assertEqual(*outputs)
+
+    def test_empty_snapshot_preserves_duplicate_finding(self):
+        with tempfile.TemporaryDirectory() as d:
+            before, after = Path(d) / "private-a.ics", Path(d) / "private-b.ics"
+            before.write_bytes(file_bytes(event("secret"), event("secret")))
+            after.write_bytes(file_bytes())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(
+                    main(["stable", str(before), str(after), "--uid-counts", "--json"]), 1
+                )
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["compared"], 0)
+            self.assertEqual(
+                report["uid_counts"],
+                {
+                    "before": 1,
+                    "after": 0,
+                    "added": 0,
+                    "removed": 1,
+                    "retained": 0,
+                },
+            )
+            self.assertEqual(
+                report["issues"], [{"kind": "duplicate", "refs": [[1, 1], [1, 2]]}]
+            )
+
+    def test_wrong_mode_and_invalid_input(self):
+        with self.assertRaisesRegex(InputError, "only.*stable"):
+            audit("disjoint", [feed(event()), feed(event())], uid_counts=True)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            path.write_bytes(file_bytes(event()))
+            for args in (
+                ["disjoint", str(path), str(path)],
+                ["overlaps", str(path)],
+                ["stable", str(path)],
+                ["stable", str(path), str(path), str(path)],
+                ["stable", str(path), str(path) + "-missing"],
+            ):
+                out, errors = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                    self.assertEqual(main([*args, "--uid-counts"]), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertTrue(errors.getvalue())
+                self.assertNotIn("private", errors.getvalue().lower())
+            path.write_bytes(file_bytes(event("")))
+            out, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                self.assertEqual(main(["stable", str(path), str(path), "--uid-counts"]), 2)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("UID", errors.getvalue())
+
+
 class OverlapsTest(unittest.TestCase):
     def test_same_span_and_changed_end_with_different_uids(self):
         report = audit_overlaps(

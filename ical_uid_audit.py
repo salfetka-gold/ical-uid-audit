@@ -162,19 +162,21 @@ def audit_overlaps(data: bytes) -> dict:
     }
 
 
-def audit(mode: str, feeds: list[list[Event]]) -> dict:
+def audit(mode: str, feeds: list[list[Event]], *, uid_counts: bool = False) -> dict:
     if (
         mode not in ("disjoint", "stable")
         or len(feeds) < 2
         or (mode == "stable" and len(feeds) != 2)
     ):
         raise InputError("use disjoint with at least two feeds or stable with exactly two")
+    if uid_counts and mode != "stable":
+        raise InputError("--uid-counts is only available with stable")
     issues = []
     owners = defaultdict(dict)
     matches = defaultdict(lambda: defaultdict(list))
     excluded = 0
     for index, events in enumerate(feeds, 1):
-        if not events:
+        if not events and not uid_counts:
             raise InputError(f"input {index} contains no VEVENTs")
         seen = {}
         for event in events:
@@ -207,11 +209,20 @@ def audit(mode: str, feeds: list[list[Event]]) -> dict:
             old, new = files[1][0], files[2][0]
             if old.uid != new.uid:
                 issues.append({"kind": "rekeyed", "refs": [[1, old.number], [2, new.number]]})
-        if not compared and not issues:
+        if not compared and not issues and not uid_counts:
             raise InputError("no unique event pairs to compare")
     report = {"mode": mode, "events": [len(f) for f in feeds], "issues": issues}
     if mode == "stable":
         report.update(compared=compared, ambiguous_groups=ambiguous, excluded_events=excluded)
+        if uid_counts:
+            before, after = ({event.uid for event in events} for events in feeds)
+            report["uid_counts"] = {
+                "before": len(before),
+                "after": len(after),
+                "added": len(after - before),
+                "removed": len(before - after),
+                "retained": len(before & after),
+            }
     return report
 
 
@@ -224,6 +235,13 @@ def render(report: dict) -> str:
             f"matched pairs {report['compared']} | ambiguous groups {report['ambiguous_groups']}"
             f" | missing summary/start {report['excluded_events']}"
         )
+        if "uid_counts" in report:
+            counts = report["uid_counts"]
+            rows.append(
+                f"unique UIDs | before {counts['before']} | after {counts['after']}"
+                f" | added {counts['added']} | removed {counts['removed']}"
+                f" | retained {counts['retained']}"
+            )
     elif report["mode"] == "overlaps":
         excluded = ", ".join(
             f"{reason} {count}" for reason, count in report["excluded_events"].items()
@@ -254,19 +272,26 @@ def main(argv=None) -> int:
     )
     parser.add_argument("files", nargs="+", type=Path, help="local .ics snapshots")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
+    parser.add_argument(
+        "--uid-counts", action="store_true", help="include unique UID changes in stable reports"
+    )
     args = parser.parse_args(argv)
     try:
+        if args.uid_counts and args.mode != "stable":
+            raise InputError("--uid-counts is only available with stable")
         if args.mode == "overlaps":
             if len(args.files) != 1:
                 raise InputError("use overlaps with exactly one feed")
             report = _read_input(args.files[0], 1, audit_overlaps)
         else:
             feeds = [_read_input(path, i, parse) for i, path in enumerate(args.files, 1)]
-            report = audit(args.mode, feeds)
+            report = audit(args.mode, feeds, uid_counts=args.uid_counts)
     except InputError as exc:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True) if args.json else render(report))
+    if args.mode == "stable" and not report["compared"] and not report["issues"]:
+        return 2
     if (
         args.mode == "overlaps"
         and not report["issues"]

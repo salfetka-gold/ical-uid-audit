@@ -20,5 +20,10 @@ jobs:
       - run: ical-uid-audit disjoint examples/base.ics examples/fixed.ics
       - run: |
           status=0
+          ical-uid-audit stable examples/combined.ics examples/fixed.ics --uid-counts --json > uid-audit.json || status=$?
+          test "$status" -eq 1
+          python -c 'import json; assert json.load(open("uid-audit.json"))["uid_counts"] == {"before": 2, "after": 2, "added": 1, "removed": 1, "retained": 1}'
+      - run: |
+          status=0
           ical-uid-audit overlaps examples/overlaps.ics || status=$?
           test "$status" -eq 1
