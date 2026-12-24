@@ -4,6 +4,19 @@ Catch identity mistakes before publishing generated calendar feeds. A combined c
 
 This command-line tool checks local iCalendar files. Its reports identify each event by its input number and position in that file. They omit event titles, paths, dates and UIDs.
 
+## Check two exports without cloning this repository
+
+Save two exports of the same feed as `before.ics` and `after.ics`. With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the directory containing the files.
+
+```sh
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.3.0/ical_uid_audit-0.3.0-py3-none-any.whl#sha256=a0809857622c4f23fb7089a6ef6ff9eb0fcbc9dabb46fb8f23a8e6ce3c31f5e2' \
+  ical-uid-audit stable before.ics after.ics --uid-counts
+```
+
+The first run downloads the tool and its dependencies. The check reads the calendars locally. A `rekeyed` finding means an otherwise matching event has a different UID. Review the two event positions before publishing. Exit codes are 0 for a completed check with no findings, 1 for findings and 2 for invalid input or an inconclusive comparison.
+
+For a pip install and a GitHub Actions example, see [Check a feed before publishing](examples/check-before-publishing.md).
+
 ## Try the example
 
 Use Python 3.11 or newer. From the project directory run these commands in a virtual environment.
