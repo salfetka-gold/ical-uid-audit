@@ -1,14 +1,24 @@
 # Check a feed before publishing
 
-Use two snapshots of **the same subscription**. Compare the last published file with a newly generated candidate. For an exporter test, run the generator twice with identical input. A random UID on each run should show up as a change even when both files contain the same number of events.
+Use `unique` when checking a single generated file for duplicate event identities. For the `stable` check, use two snapshots of **the same subscription**. Compare the last published file with a newly generated candidate. For an exporter test, run the generator twice with identical input. A random UID on each run should show up as a change even when both files contain the same number of events.
 
 ## Install with pip
 
-Use a virtual environment with Python 3.11 or newer. This command pins the audit wheel to release 0.3.0 and checks its SHA-256. The dependency versions are resolved at install time.
+Use a virtual environment with Python 3.11 or newer. This command pins the audit wheel to release 0.4.0 and checks its SHA-256. The dependency versions are resolved at install time.
 
 ```sh
-python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.3.0/ical_uid_audit-0.3.0-py3-none-any.whl#sha256=a0809857622c4f23fb7089a6ef6ff9eb0fcbc9dabb46fb8f23a8e6ce3c31f5e2'
+python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl#sha256=2e78dbf4607306591b96a86314e8ba8873db6251779f63a1870ef123100aeab3'
 ```
+
+## Check one file
+
+Run this after generating the calendar and before uploading it. The check does not require Git history.
+
+```sh
+ical-uid-audit unique candidate.ics
+```
+
+If the command flags a pair, compare those VEVENTs by their positions in the export. A repeated UID with no RECURRENCE-ID can be a duplicate listing, or it can mean that two separate events were assigned the same ID. Preserve meaningful details from both records when fixing the generator. Use `stable` separately if you also need to check for identifier changes across releases.
 
 ## Try a known change
 
