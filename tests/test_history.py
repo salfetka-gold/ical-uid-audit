@@ -184,8 +184,40 @@ class HistoryTest(unittest.TestCase):
         self.feed.unlink()
         self.git("commit", "-q", "-a", "-m", "remove")
         last = self.commit(calendar(MOVED))
-        code, report = self.report()
-        self.assertEqual((code, report["revisions"]), (1, [last, first]))
+        for args in ((), ("--ref", last)):
+            with self.subTest(args=args):
+                code, report = self.report(*args)
+                self.assertEqual((code, report["revisions"]), (1, [last, first]))
+
+    def test_ref_rejects_a_deleted_feed_even_if_it_was_restored(self):
+        self.commit(calendar(LUNCH))
+        self.commit(calendar(LUNCH, TALK))
+        self.feed.unlink()
+        self.git("commit", "-q", "-a", "-m", "remove")
+        ref = "deleted-feed"
+        self.git("branch", ref)
+        self.commit(calendar(LUNCH, TALK))
+
+        code, out, err = self.run_cli("--ref", ref, "--revisions", "2")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("does not exist at the requested commit", err)
+        self.assertNotIn(self.feed.name, err)
+        self.assertNotIn(ref, err)
+
+    def test_uncommitted_restoration_is_compared_even_if_it_matches_older_history(self):
+        self.commit(calendar(LUNCH))
+        published = self.commit(calendar(LUNCH, TALK))
+        self.feed.unlink()
+        self.git("commit", "-q", "-a", "-m", "remove")
+        self.feed.write_bytes(calendar(LUNCH, TALK))
+
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                if staged:
+                    self.git("add", "--", str(self.feed))
+                code, report = self.report("--revisions", "2")
+                self.assertEqual((code, report["revisions"]), (0, ["worktree", published]))
+                self.assertEqual(report["comparisons"][0]["compared"], 2)
 
     def test_merges_follow_the_published_branch(self):
         first = self.commit(calendar(LUNCH))

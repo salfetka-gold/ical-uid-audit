@@ -13,13 +13,13 @@ Keep the generated `.ics` file in Git. Add this check to your publishing job on 
     files: dist/calendar.ics
 ```
 
-Run the audit after generating the file and before committing or uploading it. An uncommitted file is compared with the previous committed version. If the candidate is already committed, it is compared with the previous usable commit that changed the file. If you publish from a different branch, use `ref: origin/gh-pages` after fetching that branch, and give the path as it appears there.
+Check out the publishing branch, generate the candidate in that checkout, and run the audit before committing or uploading it. Omit the audit action's `ref` input so it compares the working file with the last usable committed version. Use `ref: origin/gh-pages` only to audit already-committed versions after fetching that branch; it ignores the working copy. Give the feed path relative to the checkout.
 
 For a first publication the action checks for duplicates, but there is no older version to compare. Set `fail-on-findings: 'false'` to review findings in the job summary without blocking publication. Input errors and inconclusive comparisons still fail.
 
 ## Run the same check locally
 
-Install in a virtual environment with Python 3.11 or newer. The command checks the release wheel's SHA-256. Dependencies are resolved at install time.
+Install in a virtual environment with Python 3.11 or newer. The install command checks the release wheel's SHA-256. Dependencies are resolved at install time. Generate the candidate in a checkout of the publishing branch and run `history` there without `--ref`.
 
 ```sh
 python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl#sha256=SHA256_TO_FILL'

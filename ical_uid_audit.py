@@ -281,38 +281,47 @@ def _versions(path: Path, ref: str | None):
     if ref is not None and commit is None:
         raise InputError("--ref does not name a commit in this repository")
 
-    previous = None
-    if candidate is not None:
-        previous = candidate.replace(b"\r\n", b"\n")
-    pending = candidate
+    tip = None
     if commit is not None:
-        # Each step on the first-parent chain is a state the branch actually had.
-        log = _git(
-            directory,
-            "log",
-            "--first-parent",
-            "--diff-filter=d",
-            "--format=%H",
-            commit,
-            "--",
-            name,
-        )
-        if log.returncode:
-            raise InputError("the Git history of input 1 cannot be read")
-        for revision in log.stdout.decode("ascii").split():
+        blob = _git(directory, "cat-file", "blob", f"{commit}:{name}")
+        if not blob.returncode:
+            tip = blob.stdout
+    if ref is not None and tip is None:
+        raise InputError("input 1 does not exist at the requested commit")
+    # Only HEAD can make a working file redundant; older versions may predate a deletion.
+    if candidate is not None and (
+        tip is None or candidate.replace(b"\r\n", b"\n") != tip.replace(b"\r\n", b"\n")
+    ):
+        yield "worktree", candidate
+    if commit is None:
+        return
+
+    # Each step on the first-parent chain is a state the branch actually had.
+    log = _git(
+        directory,
+        "log",
+        "--first-parent",
+        "--diff-filter=d",
+        "--format=%H",
+        commit,
+        "--",
+        name,
+    )
+    if log.returncode:
+        raise InputError("the Git history of input 1 cannot be read")
+    previous = None
+    for revision in log.stdout.decode("ascii").split():
+        data = tip if revision == commit else None
+        if data is None:
             blob = _git(directory, "cat-file", "blob", f"{revision}:{name}")
             if blob.returncode:
                 raise InputError("a committed version of input 1 cannot be read")
-            content = blob.stdout.replace(b"\r\n", b"\n")
-            if pending is not None and content != previous:
-                yield "worktree", pending
-            elif pending is None and content == previous:
-                continue
-            pending = None
-            previous = content
-            yield revision, blob.stdout
-    if pending is not None:
-        yield "worktree", pending
+            data = blob.stdout
+        content = data.replace(b"\r\n", b"\n")
+        if content == previous:
+            continue
+        previous = content
+        yield revision, data
 
 
 def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> dict:

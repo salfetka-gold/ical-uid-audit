@@ -16,7 +16,7 @@ Add the audit step to your publishing job on a Linux or macOS runner. Check out 
     files: dist/calendar.ics
 ```
 
-The action compares the newest version with the previous usable version and writes a report to the job summary. The job only needs `contents: read` permission.
+To check an unpublished candidate, check out the publishing branch, generate the feed in that checkout before running the audit, and omit the audit action's `ref` input. The action compares the newest version with the previous usable version and writes a report to the job summary. The job only needs `contents: read` permission.
 
 ## Check Git history locally
 
@@ -37,8 +37,8 @@ each version is compared with the one below it
 Here, one of the two matching events changed its UID. The first run downloads the tool and its dependencies. The check reads calendars locally. Reports omit event titles, paths, dates and UIDs.
 
 - Exit 0 means the check passed. Exit 1 means there are findings. Exit 2 means invalid input or an inconclusive comparison.
-- If you have not committed the candidate yet, `history` compares the working file with the last committed version of that file. If you already committed it, `history` compares that commit's file with the previous usable committed version, not with itself.
-- Use `--ref origin/gh-pages` to read a branch or commit already available in your local Git repository. This ignores the working copy. Use the action's `ref` input for the same behavior.
+- To check an uncommitted candidate locally, generate it in a checkout of the publishing branch and omit `--ref`. `history` compares the working file with the last usable committed version, even if the file was deleted at `HEAD` and the candidate matches an older version. If the working file matches `HEAD` (ignoring CRLF/LF differences), `history` compares the committed version with the previous usable version instead.
+- Use `--ref origin/gh-pages` (or the action's `ref` input) only to audit versions already committed to a branch or commit available locally. This ignores the working copy and exits 2 if the file is absent at the selected commit.
 - Each pair compares consecutive usable versions on the first-parent history. Older empty or unreadable versions are skipped. The newest version must be usable. Renames are not followed. With no findings, the check is inconclusive if the newest pair has no unique matches.
 - A shallow clone can hide the previous version. If `history` cannot find two usable versions in a shallow clone, it exits 2 rather than treating the file as a first publication. Use `fetch-depth: 0` in Actions or `git fetch --unshallow` locally.
 - On a first publication, the action still checks for duplicate identities. If there are none, it passes and reports that there is no earlier version. The CLI requires `--allow-first` for that pass.
