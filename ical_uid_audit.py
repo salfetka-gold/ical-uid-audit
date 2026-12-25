@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -239,7 +241,159 @@ def audit(mode: str, feeds: list[list[Event]], *, uid_counts: bool = False) -> d
     return report
 
 
+def _git(directory: Path, *args: str) -> subprocess.CompletedProcess:
+    command = ["git", "--literal-pathspecs", "-c", "log.showSignature=false", *args]
+    try:
+        return subprocess.run(
+            command,
+            cwd=directory,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise InputError("Git could not be run for input 1") from None
+
+
+def _versions(path: Path, ref: str | None):
+    """Yield the working copy and committed versions of one file, newest first."""
+    directory, name = path.parent, f"./{path.name}"
+    if ref is not None and not directory.is_dir():
+        directory, name = Path(), f"./{path.as_posix()}"
+    candidate = None
+    if ref is None:
+        try:
+            candidate = path.read_bytes()
+        except OSError:
+            raise InputError("input 1 cannot be read") from None
+    if _git(directory, "rev-parse", "--git-dir").returncode:
+        raise InputError("input 1 is not in a Git repository")
+
+    start = ref if ref is not None else "HEAD"
+    commit = None
+    if not start.startswith("-"):
+        found = _git(directory, "rev-parse", "--verify", "--quiet", f"{start}^{{commit}}")
+        commit = found.stdout.decode("ascii", "replace").strip() if not found.returncode else None
+    if ref is not None and commit is None:
+        raise InputError("--ref does not name a commit in this repository")
+
+    previous = None
+    if candidate is not None:
+        previous = candidate.replace(b"\r\n", b"\n")
+    pending = candidate
+    if commit is not None:
+        # Each step on the first-parent chain is a state the branch actually had.
+        log = _git(
+            directory, "log", "--first-parent", "--diff-filter=d", "--format=%H", commit, "--", name
+        )
+        if log.returncode:
+            raise InputError("the Git history of input 1 cannot be read")
+        for revision in log.stdout.decode("ascii").split():
+            blob = _git(directory, "cat-file", "blob", f"{revision}:{name}")
+            if blob.returncode:
+                raise InputError("a committed version of input 1 cannot be read")
+            content = blob.stdout.replace(b"\r\n", b"\n")
+            if pending is not None and content != previous:
+                yield "worktree", pending
+            elif pending is None and content == previous:
+                continue
+            pending = None
+            previous = content
+            yield revision, blob.stdout
+    if pending is not None:
+        yield "worktree", pending
+
+
+def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> dict:
+    """Compare consecutive usable versions of a feed stored in Git."""
+    if revisions < 2:
+        raise InputError("--revisions must be at least 2")
+    labels, feeds, skipped = [], [], 0
+    for label, data in _versions(path, ref):
+        try:
+            events = parse(data)
+            if not events:
+                raise InputError("contains no VEVENTs")
+        except InputError as exc:
+            if not feeds:
+                raise InputError(f"newest version of input 1: {exc}") from None
+            skipped += 1
+            continue
+        labels.append(label)
+        feeds.append(events)
+        if len(feeds) == revisions:
+            break
+    if not feeds:
+        raise InputError("input 1 has no versions at this commit")
+    if len(feeds) < 2:
+        directory = path.parent if path.parent.is_dir() else Path()
+        shallow = _git(directory, "rev-parse", "--is-shallow-repository")
+        if shallow.stdout.strip() == b"true":
+            raise InputError(
+                "a shallow clone hides earlier versions of input 1, fetch the full history first"
+            )
+
+    issues = []
+    for index, events in enumerate(feeds, 1):
+        for issue in audit("unique", [events])["issues"]:
+            refs = [[index, number] for _, number in issue["refs"]]
+            issues.append({"kind": "duplicate", "refs": refs})
+    comparisons = []
+    for newer in range(1, len(feeds)):
+        result = audit("stable", [feeds[newer], feeds[newer - 1]], uid_counts=True)
+        rekeyed = [issue["refs"] for issue in result["issues"] if issue["kind"] == "rekeyed"]
+        for (_, old), (_, new) in rekeyed:
+            issues.append({"kind": "rekeyed", "refs": [[newer + 1, old], [newer, new]]})
+        comparisons.append(
+            {
+                "inputs": [newer + 1, newer],
+                "compared": result["compared"],
+                "rekeyed": len(rekeyed),
+                "ambiguous_groups": result["ambiguous_groups"],
+                "excluded_events": result["excluded_events"],
+                "uid_counts": result["uid_counts"],
+            }
+        )
+    return {
+        "mode": "history",
+        "revisions": labels,
+        "events": [len(events) for events in feeds],
+        "skipped_versions": skipped,
+        "comparisons": comparisons,
+        "issues": issues,
+    }
+
+
+def _render_history(report: dict) -> str:
+    versions = report["revisions"]
+    rows = [f"history | versions {len(versions)} | findings {len(report['issues'])}"]
+    duplicates = dict.fromkeys(range(1, len(versions) + 1), 0)
+    for issue in report["issues"]:
+        if issue["kind"] == "duplicate":
+            duplicates[issue["refs"][0][0]] += 1
+    for index, (label, events) in enumerate(zip(versions, report["events"], strict=True), 1):
+        row = f"{label[:12]:<12}  events {events} | duplicates {duplicates[index]}"
+        if index <= len(report["comparisons"]):
+            result = report["comparisons"][index - 1]
+            row += (
+                f" | matched {result['compared']} | rekeyed {result['rekeyed']}"
+                f" | ambiguous {result['ambiguous_groups']}"
+            )
+        rows.append(row)
+    if report["comparisons"]:
+        rows.append("each version is compared with the one below it")
+    else:
+        rows.append("no earlier version to compare")
+    if report["skipped_versions"]:
+        rows.append(f"skipped versions {report['skipped_versions']} (empty or unreadable)")
+    return "\n".join(rows)
+
+
 def render(report: dict) -> str:
+    if report["mode"] == "history":
+        return _render_history(report)
     rows = [
         f"{report['mode']} | events per input {report['events']} | findings {len(report['issues'])}"
     ]
@@ -280,21 +434,49 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
-        choices=["disjoint", "stable", "overlaps", "unique"],
-        help="disjoint for separate feeds, stable for two versions, overlaps and unique for one feed",
+        choices=["disjoint", "stable", "overlaps", "unique", "history"],
+        help="disjoint for separate feeds, stable for two versions, overlaps and unique for one"
+        " feed, history for the versions of one feed in Git",
     )
     parser.add_argument("files", nargs="+", type=Path, help="local .ics snapshots")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     parser.add_argument(
         "--uid-counts", action="store_true", help="include unique UID changes in stable reports"
     )
+    parser.add_argument(
+        "--revisions",
+        type=int,
+        metavar="N",
+        help="number of usable versions to read with history (default 10)",
+    )
+    parser.add_argument(
+        "--ref", help="branch or commit to read with history instead of the working copy"
+    )
+    parser.add_argument(
+        "--allow-first",
+        action="store_true",
+        help="let history pass when there is no earlier version to compare",
+    )
     args = parser.parse_args(argv)
     try:
+        if args.mode != "history":
+            for option, used in (
+                ("--revisions", args.revisions is not None),
+                ("--ref", args.ref is not None),
+                ("--allow-first", args.allow_first),
+            ):
+                if used:
+                    raise InputError(f"{option} is only available with history")
         if args.uid_counts and args.mode != "stable":
             raise InputError("--uid-counts is only available with stable")
         if args.mode == "unique" and len(args.files) != 1:
             raise InputError("use unique with exactly one feed")
-        if args.mode == "overlaps":
+        if args.mode == "history":
+            if len(args.files) != 1:
+                raise InputError("use history with exactly one feed")
+            revisions = 10 if args.revisions is None else args.revisions
+            report = audit_history(args.files[0], revisions, args.ref)
+        elif args.mode == "overlaps":
             if len(args.files) != 1:
                 raise InputError("use overlaps with exactly one feed")
             report = _read_input(args.files[0], 1, audit_overlaps)
@@ -305,6 +487,10 @@ def main(argv=None) -> int:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True) if args.json else render(report))
+    if args.mode == "history" and not report["issues"]:
+        if not report["comparisons"]:
+            return 0 if args.allow_first else 2
+        return 0 if report["comparisons"][0]["compared"] else 2
     if args.mode == "stable" and not report["compared"] and not report["issues"]:
         return 2
     if (
