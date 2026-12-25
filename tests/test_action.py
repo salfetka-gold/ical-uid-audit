@@ -1,0 +1,169 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_history import LUNCH, MOVED, TALK, calendar
+
+PROJECT = Path(__file__).resolve().parents[1]
+SCRIPT = PROJECT / "scripts" / "check-history.sh"
+
+
+class ActionTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        temp = Path(folder.name)
+        self.repo = temp / "repo"
+        self.repo.mkdir()
+        self.feed = "private feed.ics"
+        self.summary = temp / "summary.md"
+        runner_temp = temp / "runner temp"
+        runner_temp.mkdir()
+        executable = temp / "audit executable"
+        executable.write_text(
+            '#!/bin/bash\nexec "$ACTION_TEST_PYTHON" "$GITHUB_ACTION_PATH/ical_uid_audit.py" "$@"\n'
+        )
+        executable.chmod(0o700)
+        self.env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.org",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.org",
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_ACTION_PATH": str(PROJECT),
+            "GITHUB_STEP_SUMMARY": str(self.summary),
+            "ICAL_UID_AUDIT_TEST_EXECUTABLE": str(executable),
+            "ACTION_TEST_PYTHON": sys.executable,
+            "AUDIT_FILES": self.feed,
+            "AUDIT_REVISIONS": "2",
+            "AUDIT_REF": "",
+            "AUDIT_FAIL_ON_FINDINGS": "true",
+            "AUDIT_PYTHON": "not-used-by-tests",
+        }
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            self.env.pop(name, None)
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, timeout=15)
+
+    def commit(self, *events, file=None):
+        path = file or self.feed
+        (self.repo / path).write_bytes(calendar(*events))
+        self.git("add", "--", path)
+        self.git("commit", "-qm", "update calendar")
+
+    def run_script(self, **inputs):
+        result = subprocess.run(
+            [os.environ.get("ACTION_TEST_BASH", "bash"), str(SCRIPT)],
+            cwd=self.repo,
+            env={**self.env, **inputs},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        self.assertNotIn(self.feed, result.stdout + result.stderr)
+        if self.summary.exists():
+            self.assertNotIn(self.feed, self.summary.read_text())
+        return result
+
+    def test_passes_with_a_path_containing_spaces(self):
+        self.commit(LUNCH)
+        self.commit(LUNCH, TALK)
+        result = self.run_script()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("feed 1\nhistory | versions 2 | findings 0", result.stdout)
+        self.assertIn(
+            "### feed 1\n\n```text\nhistory | versions 2 | findings 0", self.summary.read_text()
+        )
+
+    def test_finding_fails_by_default(self):
+        self.commit(LUNCH)
+        self.commit(MOVED)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("matched 1 | rekeyed 1", self.summary.read_text())
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_warning_mode(self):
+        self.commit(LUNCH)
+        self.commit(MOVED)
+        result = self.run_script(AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("::warning::Calendar UID audit found issues", result.stdout)
+        self.assertIn("findings 1", self.summary.read_text())
+
+    def test_input_error_takes_priority_and_does_not_stop_checks(self):
+        self.commit(LUNCH)
+        self.commit(MOVED)
+        missing = "missing.ics"
+        for files, fail, warning in (
+            (f"{self.feed}\n{missing}", "true", False),
+            (f"{missing}\n{self.feed}", "false", True),
+        ):
+            with self.subTest(files=files, fail=fail):
+                self.summary.unlink(missing_ok=True)
+                result = self.run_script(AUDIT_FILES=files, AUDIT_FAIL_ON_FINDINGS=fail)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("feed 1\n", result.stdout)
+                self.assertIn("feed 2\n", result.stdout)
+                self.assertNotIn(missing, result.stdout + result.stderr)
+                self.assertEqual("::warning::" in result.stdout, warning)
+                summary = self.summary.read_text()
+                self.assertIn("findings 1", summary)
+                self.assertIn("input 1 cannot be read", summary)
+
+    def test_two_files_and_blank_lines(self):
+        second = "--second file.ics"
+        for path in (self.feed, second):
+            self.commit(LUNCH, file=path)
+            self.commit(LUNCH, TALK, file=path)
+        result = self.run_script(AUDIT_FILES=f"\n{self.feed}\r\n \t\n{second}")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn(second, result.stdout)
+        self.assertEqual(result.stdout.count("history | versions 2 | findings 0"), 2)
+        self.assertEqual(self.summary.read_text().count("### feed "), 2)
+
+    def test_bad_fail_on_findings(self):
+        for bad in ("False", "yes", ""):
+            with self.subTest(bad=bad):
+                result = self.run_script(AUDIT_FAIL_ON_FINDINGS=bad)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("fail-on-findings must be true or false", result.stderr)
+                self.assertFalse(self.summary.exists())
+
+    def test_first_version_passes(self):
+        self.commit(LUNCH)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("no earlier version to compare", self.summary.read_text())
+
+    def test_inconclusive_comparison_still_fails_in_warning_mode(self):
+        self.commit(LUNCH)
+        self.commit(TALK)
+        result = self.run_script(AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("::warning::", result.stdout)
+        self.assertIn("matched 0 | rekeyed 0", self.summary.read_text())
+
+    def test_ref_and_revision_limit(self):
+        self.commit(LUNCH)
+        self.git("checkout", "-qb", "pages")
+        self.commit(MOVED)
+        self.commit(MOVED, TALK)
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.run_script(AUDIT_REF="pages").returncode, 0)
+        result = self.run_script(AUDIT_REF="pages", AUDIT_REVISIONS="3")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("history | versions 3 | findings 1", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

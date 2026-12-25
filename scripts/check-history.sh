@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+input_error() {
+    printf '::error::%s\n' "$1" >&2
+    exit 2
+}
+
+files=${AUDIT_FILES-}
+revisions=${AUDIT_REVISIONS-2}
+ref=${AUDIT_REF-}
+fail_on_findings=${AUDIT_FAIL_ON_FINDINGS-true}
+python=${AUDIT_PYTHON-python3}
+
+case $fail_on_findings in
+    true|false) ;;
+    *) input_error 'fail-on-findings must be true or false' ;;
+esac
+[[ $files =~ [^[:space:]] ]] || input_error 'files must contain at least one feed path'
+[[ $revisions =~ ^[0-9]+$ ]] || input_error 'revisions must be an integer of at least 2'
+
+# Internal test hook: run an existing executable instead of installing the project.
+audit=${ICAL_UID_AUDIT_TEST_EXECUTABLE-}
+if [[ -n $audit ]]; then
+    [[ -f $audit && -x $audit ]] || input_error 'test audit executable is not executable'
+else
+    command -v -- "$python" >/dev/null || input_error 'Python executable not found; Python 3.11 or newer is required'
+    "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || input_error 'Python 3.11 or newer is required'
+    venv=$(mktemp -d "$RUNNER_TEMP/ical-uid-audit.XXXXXXXX") || input_error 'could not create a private environment'
+    trap 'rm -rf -- "$venv"' EXIT
+    "$python" -m venv "$venv" || input_error 'could not create a Python virtual environment'
+    "$venv/bin/python" -m pip --disable-pip-version-check --quiet install "$GITHUB_ACTION_PATH" || input_error 'could not install ical-uid-audit'
+    audit=$venv/bin/ical-uid-audit
+fi
+
+feed=0
+had_error=0
+had_findings=0
+while IFS= read -r file; do
+    file=${file%$'\r'}
+    [[ $file =~ [^[:space:]] ]] || continue
+    feed=$((feed + 1))
+
+    set -- history --allow-first "--revisions=$revisions"
+    if [[ -n $ref ]]; then
+        set -- "$@" "--ref=$ref"
+    fi
+    status=0
+    report=$("$audit" "$@" -- "$file" </dev/null 2>&1) || status=$?
+    printf 'feed %s\n%s\n' "$feed" "$report"
+    if [[ -n ${GITHUB_STEP_SUMMARY-} ]]; then
+        printf '### feed %s\n\n```text\n%s\n```\n\n' "$feed" "$report" >> "$GITHUB_STEP_SUMMARY"
+    fi
+
+    case $status in
+        0) ;;
+        1) had_findings=1 ;;
+        *) had_error=1 ;;
+    esac
+done <<< "$files"
+
+if [[ $had_findings == 1 && $fail_on_findings == false ]]; then
+    printf '::warning::Calendar UID audit found issues. See the step summary.\n'
+fi
+if [[ $had_error == 1 ]]; then
+    exit 2
+fi
+if [[ $had_findings == 1 && $fail_on_findings == true ]]; then
+    exit 1
+fi
+exit 0

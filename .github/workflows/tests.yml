@@ -28,3 +28,49 @@ jobs:
           status=0
           ical-uid-audit overlaps examples/overlaps.ics || status=$?
           test "$status" -eq 1
+  action:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Create feed history
+        shell: bash
+        run: |
+          repo=action-test-repo
+          git init -q "$repo"
+          git -C "$repo" config user.name 'Action test'
+          git -C "$repo" config user.email 'test@example.org'
+          cp examples/base.ics "$repo/test feed.ics"
+          git -C "$repo" add -- 'test feed.ics'
+          git -C "$repo" commit -qm 'First publication'
+          cp examples/combined.ics "$repo/test feed.ics"
+          git -C "$repo" commit -qam 'Add another event'
+      - name: Pass with stable UIDs
+        uses: ./
+        with:
+          files: action-test-repo/test feed.ics
+      - name: Change an existing UID
+        shell: bash
+        run: |
+          cp examples/fixed.ics 'action-test-repo/test feed.ics'
+          git -C action-test-repo commit -qam 'Change an existing UID'
+      - name: Fail on a changed UID
+        id: rekeyed
+        continue-on-error: true
+        uses: ./
+        with:
+          files: action-test-repo/test feed.ics
+      - name: Assert that findings failed the step
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.rekeyed.outcome }}
+        run: test "$OUTCOME" = failure
+      - name: Warn on a changed UID
+        uses: ./
+        with:
+          files: action-test-repo/test feed.ics
+          fail-on-findings: 'false'

@@ -251,9 +251,11 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn("secret", err)
         with tempfile.TemporaryDirectory() as folder:
-            outside = Path(folder) / "calendar.ics"
+            ceiling = Path(folder).resolve()
+            outside = ceiling / "outside" / "calendar.ics"
+            outside.parent.mkdir()
             outside.write_bytes(calendar(LUNCH))
-            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": folder}):
+            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(ceiling)}):
                 code, _, err = self.run_cli(feed=outside)
         self.assertEqual(code, 2)
         self.assertIn("Git repository", err)

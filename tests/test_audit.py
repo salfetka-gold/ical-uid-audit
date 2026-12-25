@@ -133,7 +133,10 @@ class AuditTest(unittest.TestCase):
                 ):
                     with self.subTest(mode=mode, diagnostic=diagnostic):
                         out, errors = io.StringIO(), io.StringIO()
-                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                        with (
+                            contextlib.redirect_stdout(out),
+                            contextlib.redirect_stderr(errors),
+                        ):
                             self.assertEqual(main([mode, *map(str, files), "--json"]), 2)
                         self.assertEqual(out.getvalue(), "")
                         self.assertEqual(

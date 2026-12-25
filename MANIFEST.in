@@ -1,0 +1,2 @@
+include action.yml
+include scripts/check-history.sh

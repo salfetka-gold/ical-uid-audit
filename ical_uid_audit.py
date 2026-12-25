@@ -275,7 +275,9 @@ def _versions(path: Path, ref: str | None):
     commit = None
     if not start.startswith("-"):
         found = _git(directory, "rev-parse", "--verify", "--quiet", f"{start}^{{commit}}")
-        commit = found.stdout.decode("ascii", "replace").strip() if not found.returncode else None
+        commit = (
+            found.stdout.decode("ascii", "replace").strip() if not found.returncode else None
+        )
     if ref is not None and commit is None:
         raise InputError("--ref does not name a commit in this repository")
 
@@ -286,7 +288,14 @@ def _versions(path: Path, ref: str | None):
     if commit is not None:
         # Each step on the first-parent chain is a state the branch actually had.
         log = _git(
-            directory, "log", "--first-parent", "--diff-filter=d", "--format=%H", commit, "--", name
+            directory,
+            "log",
+            "--first-parent",
+            "--diff-filter=d",
+            "--format=%H",
+            commit,
+            "--",
+            name,
         )
         if log.returncode:
             raise InputError("the Git history of input 1 cannot be read")
