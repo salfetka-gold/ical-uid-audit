@@ -163,7 +163,10 @@ def audit_overlaps(data: bytes) -> dict:
 
 
 def audit(mode: str, feeds: list[list[Event]], *, uid_counts: bool = False) -> dict:
-    if (
+    if mode == "unique":
+        if len(feeds) != 1:
+            raise InputError("use unique with exactly one feed")
+    elif (
         mode not in ("disjoint", "stable")
         or len(feeds) < 2
         or (mode == "stable" and len(feeds) != 2)
@@ -188,17 +191,18 @@ def audit(mode: str, feeds: list[list[Event]], *, uid_counts: bool = False) -> d
                 seen[key] = ref
             if mode == "disjoint":
                 owners[event.uid].setdefault(index, ref)
-            elif event.signature is None:
-                excluded += 1
-            else:
-                matches[event.signature][index].append(event)
+            elif mode == "stable":
+                if event.signature is None:
+                    excluded += 1
+                else:
+                    matches[event.signature][index].append(event)
 
     compared = ambiguous = 0
     if mode == "disjoint":
         for files in owners.values():
             if len(files) > 1:
                 issues.append({"kind": "shared", "refs": list(files.values())})
-    else:
+    elif mode == "stable":
         for files in matches.values():
             if len(files) < 2:
                 continue
@@ -267,8 +271,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
-        choices=["disjoint", "stable", "overlaps"],
-        help="disjoint for separate feeds, stable for two versions, overlaps for one feed",
+        choices=["disjoint", "stable", "overlaps", "unique"],
+        help="disjoint for separate feeds, stable for two versions, overlaps and unique for one feed",
     )
     parser.add_argument("files", nargs="+", type=Path, help="local .ics snapshots")
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
@@ -279,6 +283,8 @@ def main(argv=None) -> int:
     try:
         if args.uid_counts and args.mode != "stable":
             raise InputError("--uid-counts is only available with stable")
+        if args.mode == "unique" and len(args.files) != 1:
+            raise InputError("use unique with exactly one feed")
         if args.mode == "overlaps":
             if len(args.files) != 1:
                 raise InputError("use overlaps with exactly one feed")

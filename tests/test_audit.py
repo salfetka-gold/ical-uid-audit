@@ -123,6 +123,112 @@ class AuditTest(unittest.TestCase):
                 self.assertNotIn("private", errors.getvalue().lower())
 
 
+class UniqueTest(unittest.TestCase):
+    def test_cli_reports_only_repeated_identities(self):
+        series = event("secret", extra="RRULE:FREQ=DAILY;COUNT=3\n")
+        first_exception = event("secret", extra="RECURRENCE-ID;VALUE=DATE:20261020\n")
+        second_exception = event("secret", extra="RECURRENCE-ID;VALUE=DATE:20261021\n")
+        other = event("different")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            scenarios = (
+                ((series,), []),
+                ((series, first_exception, second_exception, other), []),
+                (
+                    (
+                        series,
+                        first_exception,
+                        second_exception,
+                        other,
+                        event("secret", name="New details"),
+                        first_exception,
+                        first_exception,
+                    ),
+                    [
+                        {"kind": "duplicate", "refs": [[1, 1], [1, 5]]},
+                        {"kind": "duplicate", "refs": [[1, 2], [1, 6]]},
+                        {"kind": "duplicate", "refs": [[1, 2], [1, 7]]},
+                    ],
+                ),
+            )
+            for events, issues in scenarios:
+                path.write_bytes(file_bytes(*events))
+                for flags in ([], ["--json"]):
+                    out, errors = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                        self.assertEqual(main(["unique", str(path), *flags]), bool(issues))
+                    self.assertEqual(errors.getvalue(), "")
+                    actual = out.getvalue()
+                    for private in (
+                        "secret",
+                        "private",
+                        "20261019",
+                        "different",
+                        "New details",
+                    ):
+                        self.assertNotIn(private, actual)
+                    if flags:
+                        self.assertEqual(
+                            json.loads(actual),
+                            {"mode": "unique", "events": [len(events)], "issues": issues},
+                        )
+                    else:
+                        self.assertIn(f"unique | events per input [{len(events)}]", actual)
+                        self.assertEqual(actual.count("duplicate  input"), len(issues))
+                        if issues:
+                            self.assertIn("duplicate  input 1 event 1, input 1 event 5", actual)
+
+    def test_cli_invalid_input_and_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            for data in (
+                file_bytes(),
+                file_bytes(event("")),
+                file_bytes(event("secret", extra="UID:another\n")),
+                file_bytes(event("secret", start=":invalid")),
+                file_bytes(
+                    event(
+                        "secret",
+                        extra=(
+                            "RECURRENCE-ID;VALUE=DATE:20261020\nRECURRENCE-ID;VALUE=DATE:20261021\n"
+                        ),
+                    )
+                ),
+                b"Invalid private content",
+            ):
+                path.write_bytes(data)
+                self.assert_cli_error(["unique", str(path), "--json"])
+            path.write_bytes(file_bytes(event()))
+            for args in (
+                ["unique", str(path) + "-missing"],
+                ["unique", str(path), str(path)],
+                ["unique", str(path), "--uid-counts"],
+            ):
+                self.assert_cli_error(args)
+            for args in (["unique"], ["unique", str(path), "--unknown"]):
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as exc,
+                ):
+                    main(args)
+                self.assertEqual(exc.exception.code, 2)
+
+    def assert_cli_error(self, args):
+        out, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+            self.assertEqual(main(args), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertTrue(errors.getvalue())
+        self.assertNotIn("private", errors.getvalue())
+
+    def test_audit_requires_one_nonempty_feed(self):
+        for inputs in ([], [feed()], [feed(event()), feed(event())]):
+            with self.assertRaises(InputError):
+                audit("unique", inputs)
+        with self.assertRaisesRegex(InputError, "only.*stable"):
+            audit("unique", [feed(event())], uid_counts=True)
+
+
 class UidCountsTest(unittest.TestCase):
     def test_unique_uids_include_recurrences_and_unmatched_events(self):
         series = event("series", name="Recurring", extra="RRULE:FREQ=DAILY;COUNT=3\n")

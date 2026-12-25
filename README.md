@@ -1,8 +1,19 @@
 # ical-uid-audit
 
-Catch identity mistakes before publishing generated calendar feeds. A combined calendar can reuse IDs from another feed by accident. A generator update can also give existing events new IDs, breaking continuity for subscribers. A single snapshot can contain separate IDs for all-day events with the same summary and overlapping dates.
+Catch identity mistakes before publishing generated calendar feeds. A combined calendar can reuse IDs from another feed by accident. A generator update can also give existing events new IDs, breaking continuity for subscribers. A single snapshot can contain repeated event identities or separate IDs for all-day events with the same summary and overlapping dates.
 
 This command-line tool checks local iCalendar files. Its reports identify each event by its input number and position in that file. They omit event titles, paths, dates and UIDs.
+
+## Check a single calendar before publishing
+
+With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this in the directory containing your export.
+
+```sh
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl' \
+  ical-uid-audit unique calendar.ics
+```
+
+A `duplicate` points to two events with the same UID and recurrence identifier. For example, two listings of a match might carry different broadcast details. Review both entries before merging or removing either. A series and its individual exceptions may share a UID when their recurrence identifiers differ. The command checks one file without a previous snapshot.
 
 ## Check two exports without cloning this repository
 
@@ -55,7 +66,15 @@ unique UIDs | before 2 | after 2 | added 1 | removed 1 | retained 1
 rekeyed  input 1 event 1, input 2 event 1
 ```
 
-To check a single feed, run the synthetic example.
+Check for repeated event identities in a single feed.
+
+```sh
+ical-uid-audit unique examples/fixed.ics
+```
+
+The check exits with status 0 because each UID and RECURRENCE-ID pair is unique.
+
+To look for overlapping all-day events in a single feed, run the synthetic example.
 
 ```sh
 ical-uid-audit overlaps examples/overlaps.ics
@@ -76,9 +95,10 @@ The first pair has identical dates. The second pair starts on the same day and e
 | --- | --- | --- |
 | `disjoint` | Two or more independent feeds | A UID occurs in multiple feeds. One finding per shared UID. |
 | `stable` | Old and new snapshots of one feed | A uniquely matching event changed its UID. |
+| `unique` | One feed | A UID and RECURRENCE-ID pair occurs more than once. |
 | `overlaps` | One feed | Two non-recurring all-day events have different UIDs, the same summary and intersecting date ranges. One finding per pair. |
 
-The `disjoint` and `stable` checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
+The `unique`, `disjoint` and `stable` checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot (including repeated UIDs among events without a RECURRENCE-ID). Each duplicate finding refers to the first occurrence and one later occurrence of the same pair. `unique` checks identity even when other event details differ. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
 
 Use `disjoint` only if your publishing policy requires independent IDs. Mirrors, shared events and intentionally filtered views may legitimately carry the same UID. A finding calls for review.
 
@@ -100,10 +120,11 @@ Results suggest pairs for review because independent events may legitimately use
 
 ```sh
 ical-uid-audit stable last-release.ics candidate.ics --uid-counts --json > audit.json
+ical-uid-audit unique candidate.ics --json > unique-audit.json
 ical-uid-audit overlaps candidate.ics --json > overlap-audit.json
 ```
 
-Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
+Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. For `unique`, an empty calendar or invalid identity input causes exit status 2. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
 
 ## Contributing
 
