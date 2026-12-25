@@ -1,34 +1,73 @@
 # ical-uid-audit
 
-Catch identity mistakes before publishing generated calendar feeds. A combined calendar can reuse IDs from another feed by accident. A generator update can also give existing events new IDs, breaking continuity for subscribers. A single snapshot can contain repeated event identities or separate IDs for all-day events with the same summary and overlapping dates.
+Calendar apps use an event's UID to recognize it across updates. If your exporter gives an existing event a new UID, subscribers may see it as a new event.
 
-This command-line tool checks local iCalendar files. Its reports identify each event by its input number and position in that file. They omit event titles, paths, dates and UIDs.
+## Check a feed in GitHub Actions
 
-## Check a single calendar before publishing
+Add the audit step to your publishing job on a Linux or macOS runner. Check out the full history and use a path relative to the checkout.
 
-With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this in the directory containing your export.
-
-```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.1/ical_uid_audit-0.4.1-py3-none-any.whl#sha256=ffd90f3bd06e84fa012d9a545bb55d29401267b9d30cdf9f91529327a18d02ac' \
-  ical-uid-audit unique calendar.ics
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+    persist-credentials: false
+- uses: salfetka-gold/ical-uid-audit@v0.5.0
+  with:
+    files: dist/calendar.ics
 ```
 
-A `duplicate` points to two events with the same UID and recurrence identifier. For example, two listings of a match might carry different broadcast details. Review both entries before merging or removing either. A series and its individual exceptions may share a UID when their recurrence identifiers differ. The command checks one file without a previous snapshot.
+The action compares the newest version with the previous usable version and writes a report to the job summary. The job only needs `contents: read` permission.
 
-## Check two exports without cloning this repository
+## Check Git history locally
 
-Save two exports of the same feed as `before.ics` and `after.ics`. With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the directory containing the files.
+With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the root of the repository that holds your feed:
 
 ```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.1/ical_uid_audit-0.4.1-py3-none-any.whl#sha256=ffd90f3bd06e84fa012d9a545bb55d29401267b9d30cdf9f91529327a18d02ac' \
-  ical-uid-audit stable before.ics after.ics --uid-counts
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl#sha256=SHA256_TO_FILL' \
+  ical-uid-audit history --revisions 2 -- dist/calendar.ics
 ```
 
-The first run downloads the tool and its dependencies. The check reads the calendars locally. A `rekeyed` finding means an otherwise matching event has a different UID. Review the two event positions before publishing. Exit codes are 0 for a completed check with no findings, 1 for findings and 2 for invalid input or an inconclusive comparison.
+```text
+history | versions 2 | findings 1
+worktree      events 2 | duplicates 0 | matched 2 | rekeyed 1 | ambiguous 0
+80bdcc2f19ce  events 2 | duplicates 0
+each version is compared with the one below it
+```
 
-For a pip install and a GitHub Actions example, see [Check a feed before publishing](examples/check-before-publishing.md).
+Here, one of the two matching events changed its UID. The first run downloads the tool and its dependencies. The check reads calendars locally. Reports omit event titles, paths, dates and UIDs.
 
-## Try the example
+- Exit 0 means the check passed. Exit 1 means there are findings. Exit 2 means invalid input or an inconclusive comparison.
+- If you have not committed the candidate yet, `history` compares the working file with the last committed version of that file. If you already committed it, `history` compares that commit's file with the previous usable committed version, not with itself.
+- Use `--ref origin/gh-pages` to read a branch or commit already available in your local Git repository. This ignores the working copy. Use the action's `ref` input for the same behavior.
+- Each pair compares consecutive usable versions on the first-parent history. Older empty or unreadable versions are skipped. The newest version must be usable. Renames are not followed. With no findings, the check is inconclusive if the newest pair has no unique matches.
+- A shallow clone can hide the previous version. If `history` cannot find two usable versions in a shallow clone, it exits 2 rather than treating the file as a first publication. Use `fetch-depth: 0` in Actions or `git fetch --unshallow` locally.
+- On a first publication, the action still checks for duplicate identities. If there are none, it passes and reports that there is no earlier version. The CLI requires `--allow-first` for that pass.
+- An intentional UID migration stays visible until the affected comparison leaves the revision window. The CLI checks up to 10 usable versions by default. Set `--revisions N` to change the window.
+
+For several feeds, use a YAML `files: |` block with one path per line. Spaces in names work and blank lines are ignored. The action checks every feed and numbers the reports.
+
+Any exit 2 takes priority over findings. Set `fail-on-findings: 'false'` to warn on findings without failing. Invalid or inconclusive checks still fail. Use the `revisions` input to check more than two usable versions.
+
+The `python` input defaults to `python3` and must point to Python 3.11 or newer. The action installs into a private virtual environment without changing `PATH`.
+
+For a pip install and publishing examples, see [Check a feed before publishing](examples/check-before-publishing.md).
+
+## Other modes
+
+| Mode | Inputs | Findings |
+| --- | --- | --- |
+| `disjoint` | Two or more independent feeds | A UID occurs in multiple feeds. One finding per shared UID. |
+| `stable` | Old and new snapshots of one feed | A uniquely matching event changed its UID. |
+| `unique` | One feed | A UID and RECURRENCE-ID pair occurs more than once. |
+| `overlaps` | One feed | Two non-recurring all-day events have different UIDs, the same summary and intersecting date ranges. One finding per pair. |
+
+The `unique`, `disjoint` and `stable` checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot. This includes repeated UIDs among events without a RECURRENCE-ID. Each duplicate finding refers to the first occurrence and one later occurrence of the same pair. `unique` checks identity even when other event details differ, such as two listings of a match with different broadcast details. Review both entries before merging or removing either. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
+
+Use `disjoint` only if your publishing policy requires independent IDs. Mirrors, shared events and intentionally filtered views may legitimately carry the same UID. A finding calls for review.
+
+Use `stable before.ics after.ics --uid-counts` to compare two exports of the same feed without Git history. Use `unique calendar.ics` to check a single snapshot for duplicate identities.
+
+### Try the examples
 
 Use Python 3.11 or newer. From the project directory run these commands in a virtual environment.
 
@@ -89,24 +128,11 @@ overlap  input 1 event 3, input 1 event 4
 
 The first pair has identical dates. The second pair starts on the same day and ends on different days. Both have different UIDs and produce an exit status of 1.
 
-## Choose a check
-
-| Mode | Inputs | Findings |
-| --- | --- | --- |
-| `disjoint` | Two or more independent feeds | A UID occurs in multiple feeds. One finding per shared UID. |
-| `stable` | Old and new snapshots of one feed | A uniquely matching event changed its UID. |
-| `unique` | One feed | A UID and RECURRENCE-ID pair occurs more than once. |
-| `overlaps` | One feed | Two non-recurring all-day events have different UIDs, the same summary and intersecting date ranges. One finding per pair. |
-
-The `unique`, `disjoint` and `stable` checks report repeated pairs of UID and RECURRENCE-ID inside a snapshot (including repeated UIDs among events without a RECURRENCE-ID). Each duplicate finding refers to the first occurrence and one later occurrence of the same pair. `unique` checks identity even when other event details differ. Recurrence exceptions can use the series UID when their recurrence IDs differ. See [RFC 5545 on UID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.7) and [RECURRENCE-ID](https://datatracker.ietf.org/doc/html/rfc5545#section-3.8.4.4).
-
-Use `disjoint` only if your publishing policy requires independent IDs. Mirrors, shared events and intentionally filtered views may legitimately carry the same UID. A finding calls for review.
-
 ### How stable matching works
 
 The key uses the parsed summary, start, end, duration, location, recurrence identifier, recurrence rules, recurrence dates, exclusions and status, including parameters such as TZID. DTSTAMP is ignored. Both snapshots must contain exactly one event for that key. Changed details can prevent a match. Unchanged details can also describe different events.
 
-Reports count matching pairs, ambiguous groups shared by both snapshots and entries excluded for missing summary or start. Review the matched count. Matching pairs does not classify additions, deletions, different representations of equivalent times or expanded recurrences. Only VEVENTs are inspected. Use a separate validator for full RFC compliance.
+Reports count matching pairs, ambiguous groups shared by both snapshots and entries excluded for missing summary or start. Review the matched count. Matching pairs does not classify additions, deletions, different representations of equivalent times or expanded recurrences. `history` uses the same matching rules for each pair. Only VEVENTs are inspected. Use a separate validator for full RFC compliance.
 
 With `stable --uid-counts`, reports also count unique VEVENT UIDs in the first and second snapshots (`before`, `after`), UIDs present only in the second (`added`), only in the first (`removed`) and in both (`retained`). JSON includes a `uid_counts` object with these five integer fields. Recurrence exceptions and repeated events with the same UID count once per snapshot. All parsed VEVENTs with valid UIDs contribute, even when matching excludes them. Changing a detail such as DTEND can prevent a match while the UID remains retained. UID counts describe snapshot membership. They cannot establish whether an event was deleted, recreated or reimported.
 
@@ -116,19 +142,24 @@ The check compares exact parsed SUMMARY text and different UIDs within one VCALE
 
 Results suggest pairs for review because independent events may legitimately use the same summary and dates. The original feed is read-only. Reports give the total and eligible VEVENT counts along with the excluded counts for timed events, recurring events or exceptions, cancelled events, and invalid events. Invalid events include missing or repeated required fields, parser errors and invalid all-day ranges. The check skips events in those categories and does not expand recurrences or validate all iCalendar properties.
 
-## CI
+## JSON reports and diagnostics
 
 ```sh
+ical-uid-audit history --revisions 2 --json -- dist/calendar.ics > history-audit.json
 ical-uid-audit stable last-release.ics candidate.ics --uid-counts --json > audit.json
 ical-uid-audit unique candidate.ics --json > unique-audit.json
 ical-uid-audit overlaps candidate.ics --json > overlap-audit.json
 ```
 
-Exit status 0 means no findings, 1 means review the findings, and 2 means invalid input or an inconclusive comparison. For `unique`, an empty calendar or invalid identity input causes exit status 2. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit status 2. The overlaps report is still printed so the exclusion counts are available. On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`.
+For `unique`, an empty calendar or invalid identity input causes exit 2. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit 2. The overlaps report is still printed so the exclusion counts are available.
+
+On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`. In `history`, inputs are versions numbered newest first. Its JSON report includes the full commit IDs and UID counts for each comparison.
 
 When the parser can identify affected events, `disjoint`, `stable`, and `unique` report the input number, the position of the first affected VEVENT (starting at 1), and the number of affected events. For example, `input 1: event 3 has a GEO parser error (2 events with parser errors)` means you should check the coordinates of the third event first. The diagnostic omits paths, property values, and raw parser messages. Other parsing failures can still produce a file-level error.
 
 ## Contributing
+
+This project is directed by @salfetka-gold and developed with AI coding agents. Every finding type is covered by regression tests.
 
 Run `python -m unittest discover -s tests -v`. Please include a minimal synthetic calendar and the expected finding when reporting a bug. Avoid posting real appointments or subscription URLs. Useful cases include recurrence exceptions, calendar export changes and time-zone round trips. Keep changes focused and explain which false alarm or missed result they address.
 
