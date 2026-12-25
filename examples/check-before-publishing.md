@@ -4,10 +4,10 @@ Use `unique` when checking a single generated file for duplicate event identitie
 
 ## Install with pip
 
-Use a virtual environment with Python 3.11 or newer. This command pins the audit wheel to release 0.4.0 and checks its SHA-256. The dependency versions are resolved at install time.
+Use a virtual environment with Python 3.11 or newer. This command pins the audit wheel to release 0.4.1 and checks its SHA-256. The dependency versions are resolved at install time.
 
 ```sh
-python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl#sha256=2e78dbf4607306591b96a86314e8ba8873db6251779f63a1870ef123100aeab3'
+python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.1/ical_uid_audit-0.4.1-py3-none-any.whl#sha256=ffd90f3bd06e84fa012d9a545bb55d29401267b9d30cdf9f91529327a18d02ac'
 ```
 
 ## Check one file

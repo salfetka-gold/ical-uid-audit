@@ -9,7 +9,7 @@ This command-line tool checks local iCalendar files. Its reports identify each e
 With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this in the directory containing your export.
 
 ```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl#sha256=2e78dbf4607306591b96a86314e8ba8873db6251779f63a1870ef123100aeab3' \
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.1/ical_uid_audit-0.4.1-py3-none-any.whl#sha256=ffd90f3bd06e84fa012d9a545bb55d29401267b9d30cdf9f91529327a18d02ac' \
   ical-uid-audit unique calendar.ics
 ```
 
@@ -20,7 +20,7 @@ A `duplicate` points to two events with the same UID and recurrence identifier. 
 Save two exports of the same feed as `before.ics` and `after.ics`. With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the directory containing the files.
 
 ```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl#sha256=2e78dbf4607306591b96a86314e8ba8873db6251779f63a1870ef123100aeab3' \
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.1/ical_uid_audit-0.4.1-py3-none-any.whl#sha256=ffd90f3bd06e84fa012d9a545bb55d29401267b9d30cdf9f91529327a18d02ac' \
   ical-uid-audit stable before.ics after.ics --uid-counts
 ```
 
