@@ -103,6 +103,50 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(InputError):
                 parse(data)
 
+    def test_cli_reports_parser_error_event_positions_and_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            clean = Path(d) / "clean.ics"
+            clean.write_bytes(file_bytes(event()))
+            bad = Path(d) / "private.ics"
+            invalid_geo = event("secret", extra="GEO:nan;nan\nGEO:private;private\n")
+            invalid_other = event("secret", extra="X-PRIVATE;VALUE=DATE:secret\nGEO:nan;nan\n")
+            cases = (
+                (
+                    (event(), invalid_geo, invalid_other),
+                    "event 2 has a GEO parser error (2 events with parser errors)",
+                ),
+                (
+                    (invalid_other, invalid_geo),
+                    "event 1 has a parser error (2 events with parser errors)",
+                ),
+                (
+                    (event(extra=invalid_geo),),
+                    "event 2 has a GEO parser error (1 event with parser errors)",
+                ),
+            )
+            for events, diagnostic in cases:
+                bad.write_bytes(file_bytes(*events))
+                for mode, files, index in (
+                    ("unique", [bad], 1),
+                    ("stable", [clean, bad], 2),
+                    ("disjoint", [clean, bad], 2),
+                ):
+                    with self.subTest(mode=mode, diagnostic=diagnostic):
+                        out, errors = io.StringIO(), io.StringIO()
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
+                            self.assertEqual(main([mode, *map(str, files), "--json"]), 2)
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertEqual(
+                            errors.getvalue(), f"ical-uid-audit: input {index}: {diagnostic}\n"
+                        )
+
+    def test_reject_parser_errors_in_nested_non_event_component(self):
+        alarm = "BEGIN:VALARM\nX-PRIVATE;VALUE=DATE:secret\nEND:VALARM\n"
+        with self.assertRaisesRegex(
+            InputError, "^expected one readable VCALENDAR without parser errors$"
+        ):
+            feed(event(extra=alarm))
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "private.ics"

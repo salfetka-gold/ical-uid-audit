@@ -68,10 +68,19 @@ def _calendar(data: bytes) -> Calendar:
 def parse(data: bytes) -> list[Event]:
     try:
         calendar = _calendar(data)
-        if any(part.errors for part in calendar.walk()):
+        parts = calendar.walk()
+        events = [part for part in parts if part.name == "VEVENT"]
+        invalid = [(n, event) for n, event in enumerate(events, 1) if event.errors]
+        if invalid:
+            n, event = invalid[0]
+            error = "GEO parser error" if event.errors[0][0] == "GEO" else "parser error"
+            count = len(invalid)
+            noun = "event" if count == 1 else "events"
+            raise InputError(f"event {n} has a {error} ({count} {noun} with parser errors)")
+        if any(part.errors for part in parts):
             raise InputError("expected one readable VCALENDAR without parser errors")
         result = []
-        for n, event in enumerate(calendar.walk("VEVENT"), 1):
+        for n, event in enumerate(events, 1):
             uid = event.get("UID")
             if isinstance(uid, list) or uid is None or not str(uid).strip():
                 raise InputError(f"event {n} must have exactly one nonempty UID")
