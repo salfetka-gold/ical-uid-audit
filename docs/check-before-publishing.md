@@ -4,12 +4,12 @@ Keep the generated `.ics` file in Git. Give the audit job `contents: read` permi
 
 ## Run the same check locally
 
-From the root of your feed checkout, use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.0.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.0.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
+From the root of your feed checkout, use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.1.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.1.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.0.0/ical_uid_audit-1.0.0-py3-none-any.whl#sha256=7531036d865050f014e7d44f9e0581ee2f48abbcb58236f313d473cbfb738813'
+python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.1.0/ical_uid_audit-1.1.0-py3-none-any.whl#sha256=6256e82913234e070ecc232d75edd7a18930f30272af8bac3d4174b4edb57096'
 ical-uid-audit history --changes --revisions 2 --allow-first -- dist/calendar.ics
 ```
 
