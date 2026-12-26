@@ -52,7 +52,7 @@ Set `changes: 'true'` to check for release changes. Only `'true'` and `'false'` 
 
 The `python` input defaults to `python3` and must point to Python 3.11 or newer. The action installs into a private virtual environment without changing `PATH`.
 
-For a pip install and publishing examples, see [Check a feed before publishing](examples/check-before-publishing.md).
+For a pip install that verifies the wheel's SHA-256 hash, and for publishing examples, see [Check a feed before publishing](examples/check-before-publishing.md).
 
 ## Check what a release changes
 

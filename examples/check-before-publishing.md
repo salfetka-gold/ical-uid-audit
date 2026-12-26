@@ -22,7 +22,7 @@ For a first publication the action checks for duplicates, but there is no older 
 Install in a virtual environment with Python 3.11 or newer. Dependencies are resolved at install time. Generate the candidate in a checkout of the publishing branch and run `history` there without `--ref`.
 
 ```sh
-python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.6.0/ical_uid_audit-0.6.0-py3-none-any.whl'
+python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.6.0/ical_uid_audit-0.6.0-py3-none-any.whl#sha256=3ea376982735a74f9d5f470b4751784d5650c723526975ded71bb2f87e6c6d63'
 ical-uid-audit history --revisions 2 --allow-first -- dist/calendar.ics
 ```
 
