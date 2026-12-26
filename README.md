@@ -28,6 +28,7 @@ Version 1 is the newest. Review the change; if it is intentional, [accept its fi
 
 - [Run locally or check multiple feeds](docs/check-before-publishing.md)
 - [What each check does and when it can miss a change](docs/checks.md)
+- [How often the check flagged public feed releases](docs/signal-quality.md)
 - [CI contract: exit codes, JSON, fingerprints, action inputs and compatibility](docs/contract.md)
 - [Defects found in public feeds](docs/public-feeds.md)
 
