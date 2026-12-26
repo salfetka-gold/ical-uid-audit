@@ -46,7 +46,7 @@ The finding still appears, marked `accepted`, and the check exits 0.
 
 ## When the feed is not in Git
 
-Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
+Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. `stable --changes` requires ical-uid-audit 1.2.0 or newer. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
 
 For Pages, enable GitHub Actions as the source, set `CALENDAR_URL` to the published feed URL, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
 
@@ -58,7 +58,7 @@ on:
   workflow_dispatch:
     inputs:
       first_publication:
-        description: No previous publication exists; check only for duplicate identities
+        description: No previous publication exists; compare the candidate with itself
         type: boolean
         default: false
 permissions: {}
@@ -79,30 +79,26 @@ jobs:
           python-version: '3.13'
       - name: Generate candidate
         run: ./build-calendar.sh
-      - name: Download published feed
-        if: ${{ !inputs.first_publication }}
+      - name: Prepare baseline
         shell: bash
         env:
           CALENDAR_URL: ${{ vars.CALENDAR_URL }}
+          FIRST_PUBLICATION: ${{ inputs.first_publication }}
         run: |
           mkdir -p .uid-audit
-          curl --fail --silent --show-error --location --max-time 30 \
-            --output .uid-audit/old.ics.download -- "$CALENDAR_URL"
-          mv .uid-audit/old.ics.download .uid-audit/old.ics
-      - name: Compare candidate with published feed
-        if: ${{ !inputs.first_publication }}
+          if [[ "$FIRST_PUBLICATION" == true ]]; then
+            cp site/calendar.ics .uid-audit/old.ics
+          else
+            curl --fail --silent --show-error --location --max-time 30 \
+              --output .uid-audit/old.ics.download -- "$CALENDAR_URL"
+            mv .uid-audit/old.ics.download .uid-audit/old.ics
+          fi
+      - name: Audit candidate
         uses: salfetka-gold/ical-uid-audit@v1.2.0
         with:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics
           changes: 'true'
-      - name: Check first publication without a baseline
-        if: ${{ inputs.first_publication }}
-        shell: bash
-        run: |
-          python -m venv "$RUNNER_TEMP/first-audit"
-          "$RUNNER_TEMP/first-audit/bin/python" -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.1.0/ical_uid_audit-1.1.0-py3-none-any.whl#sha256=6256e82913234e070ecc232d75edd7a18930f30272af8bac3d4174b4edb57096'
-          "$RUNNER_TEMP/first-audit/bin/ical-uid-audit" unique -- site/calendar.ics
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
@@ -120,6 +116,8 @@ jobs:
         id: deployment
 ```
 
-For the first publication, dispatch manually with `first_publication` checked to run `unique` only. The first run after publishing needs a feed that already exists at `CALENDAR_URL`. An HTTP error, an invalid calendar or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
+For the first publication, dispatch manually with `first_publication` checked to compare the candidate with itself. This checks that the file is complete and has no duplicates, bad coordinates or undefined time zones, but does not check for changes.
+
+Later runs need the published feed to exist at `CALENDAR_URL`. An HTTP error, an invalid calendar or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
 
 Repeat the check for each feed. To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history.
