@@ -4,7 +4,7 @@ Keep the generated `.ics` file in Git. Give the audit job `contents: read` permi
 
 ## Run the same check locally
 
-From the root of your feed checkout, use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. Until the `1.1.0` wheel is published, the command below installs the [published `1.0.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.0.0) and makes pip verify its SHA-256. After publication, update the release link, wheel URL and SHA-256 to match the published `1.1.0` asset. Dependencies are resolved at install time.
+From the root of your feed checkout, use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.0.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.0.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
 
 ```sh
 python -m venv .venv
