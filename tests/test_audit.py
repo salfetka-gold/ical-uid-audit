@@ -1,9 +1,13 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
+from unittest import mock
 
 from ical_uid_audit import InputError, audit, audit_overlaps, main, parse, render
 
@@ -171,6 +175,58 @@ class AuditTest(unittest.TestCase):
 
 
 class UniqueTest(unittest.TestCase):
+    def test_snapshot_modes_never_emit_guessed_tzid_warning(self):
+        tzid = "/private/clinic/Europe/Berlin"
+        script = Path(__file__).resolve().parents[1] / "ical_uid_audit.py"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            path.write_bytes(file_bytes(event(start=f";TZID={tzid}:20990101T120000")))
+            for mode, status, feeds in (
+                ("unique", 0, [path]),
+                ("disjoint", 1, [path, path]),
+                ("stable", 0, [path, path]),
+                ("overlaps", 2, [path]),
+            ):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, "-Walways", str(script), mode, "--json", *feeds],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    self.assertEqual((result.returncode, result.stderr), (status, ""))
+                    self.assertEqual(json.loads(result.stdout)["mode"], mode)
+                    self.assertNotIn(tzid, result.stdout)
+
+    def test_other_library_warnings_are_suppressed_but_input_errors_are_not(self):
+        def bad_calendar(_data):
+            warnings.warn("/private/reader.py: secret event", RuntimeWarning, stacklevel=2)
+            raise ValueError("secret event")
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "private.ics"
+            path.write_bytes(file_bytes())
+            for mode in ("unique", "overlaps"):
+                with self.subTest(mode=mode):
+                    out, err = io.StringIO(), io.StringIO()
+                    with (
+                        warnings.catch_warnings(record=True) as caught,
+                        mock.patch(
+                            "ical_uid_audit.Calendar.from_ical", side_effect=bad_calendar
+                        ),
+                        contextlib.redirect_stdout(out),
+                        contextlib.redirect_stderr(err),
+                    ):
+                        warnings.simplefilter("always")
+                        self.assertEqual(main([mode, str(path)]), 2)
+                        warnings.warn("outside the parser", RuntimeWarning, stacklevel=1)
+                    self.assertEqual([str(w.message) for w in caught], ["outside the parser"])
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertEqual(
+                        err.getvalue(), "ical-uid-audit: input 1: could not parse calendar\n"
+                    )
+
     def test_cli_reports_only_repeated_identities(self):
         series = event("secret", extra="RRULE:FREQ=DAILY;COUNT=3\n")
         first_exception = event("secret", extra="RECURRENCE-ID;VALUE=DATE:20261020\n")

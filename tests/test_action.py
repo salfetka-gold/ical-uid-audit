@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_audit import event, file_bytes
 from test_history import LUNCH, MOVED, TALK, calendar
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -189,6 +190,29 @@ class ActionTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
         self.assertIn("no earlier version to compare", self.summary.read_text())
+
+    def test_default_action_keeps_library_warnings_out_of_log_and_summary(self):
+        tzid = "/private/clinic/Europe/Berlin"
+        (self.repo / self.feed).write_bytes(
+            file_bytes(event(start=f";TZID={tzid}:20990101T120000"))
+        )
+        result = self.run_script(PYTHONWARNINGS="always")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        for output in (result.stdout, self.summary.read_text()):
+            self.assertIn("no earlier version to compare", output)
+            self.assertNotIn(tzid, output)
+            self.assertNotIn("GloballyUniqueTZIDGuessed", output)
+            self.assertNotIn("site-packages", output)
+
+    def test_changes_rejects_empty_newest_even_in_warning_mode(self):
+        self.commit(("private-upcoming", "Private event", "20990102"))
+        (self.repo / self.feed).write_bytes(calendar())
+        result = self.run_script(AUDIT_CHANGES="true", AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        for output in (result.stdout, self.summary.read_text()):
+            self.assertIn("newest version of input 1: contains no VEVENTs", output)
+            self.assertNotIn("missing |", output)
+            self.assertNotIn("::warning::", output)
 
     def test_declared_inputs_and_default_values(self):
         action = (PROJECT / "action.yml").read_text(encoding="utf-8")

@@ -29,6 +29,8 @@ Input, option or parsing errors exit 2 in every mode and do not emit a report. V
 
 For `history`, a conclusive newest pair has a unique match or, with `--changes`, a shift-eligible pair or a comparable identity whose time type changed. An accepted finding spanning the newest pair also makes it conclusive. Accepting a finding in one version does not make an otherwise inconclusive pair pass. `--allow-first` never overrides findings or invalid input.
 
+The newest `history` version must contain at least one VEVENT. An empty newest calendar is an input error (exit 2, no report), even with `--changes` and upcoming events in the previous version. The audit cannot distinguish an intentional empty feed from a failed export, so it does not emit a `missing` finding that could be accepted.
+
 ## JSON format 1
 
 The following tables list guaranteed keys, except where marked conditional. Arrays can be empty. `int` denotes a JSON integer, not a boolean. Counts and positions are nonnegative, and positions are one-based. Ordering of object keys is not meaningful. Do not depend on finding order.

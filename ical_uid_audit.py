@@ -17,7 +17,6 @@ from itertools import combinations
 from pathlib import Path
 
 from icalendar import Calendar
-from icalendar.error import GloballyUniqueTZIDGuessed
 from icalendar.timezone import TZP
 
 # Fields used to match two *candidate* versions of an event. Comparing the
@@ -186,12 +185,11 @@ def _release_event(event, zones, provider):
     }
 
 
-def parse(data: bytes, *, changes: bool = False, quiet_tzid: bool = False) -> list[Event]:
-    if changes or quiet_tzid:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", GloballyUniqueTZIDGuessed)
-            return _parse(data, changes)
-    return _parse(data, changes)
+def parse(data: bytes, *, changes: bool = False) -> list[Event]:
+    # Parser warnings can include raw feed data and local paths. Keep the scope
+    # through event extraction, which can also resolve time zones or decode fields.
+    with warnings.catch_warnings(action="ignore"):
+        return _parse(data, changes)
 
 
 def _parse(data: bytes, changes: bool) -> list[Event]:
@@ -286,16 +284,18 @@ def _all_day_event(event, n: int) -> AllDayEvent | str:
 
 
 def audit_overlaps(data: bytes) -> dict:
-    calendar = _calendar(data)
     groups = defaultdict(list)
     excluded = dict.fromkeys(("timed", "recurring", "cancelled", "invalid"), 0)
-    events = calendar.walk("VEVENT")
-    for n, event in enumerate(events, 1):
-        candidate = _all_day_event(event, n)
-        if isinstance(candidate, str):
-            excluded[candidate] += 1
-        else:
-            groups[candidate.summary].append(candidate)
+    # As in parse(), silence only the calendar-reading phase, not CLI diagnostics.
+    with warnings.catch_warnings(action="ignore"):
+        calendar = _calendar(data)
+        events = calendar.walk("VEVENT")
+        for n, event in enumerate(events, 1):
+            candidate = _all_day_event(event, n)
+            if isinstance(candidate, str):
+                excluded[candidate] += 1
+            else:
+                groups[candidate.summary].append(candidate)
 
     issues = []
     for group in groups.values():
@@ -648,7 +648,7 @@ def audit_history(
     times = []
     for label, data, stamp in _versions(path, ref, timestamps=changes):
         try:
-            events = parse(data, changes=changes, quiet_tzid=accept is not None)
+            events = parse(data, changes=changes)
             if not events:
                 raise InputError("contains no VEVENTs")
         except InputError as exc:

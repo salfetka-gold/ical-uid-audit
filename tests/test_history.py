@@ -148,6 +148,16 @@ class HistoryTest(unittest.TestCase):
             self.assertEqual((code, out), (2, ""))
             self.assertIn("newest version", err)
 
+    def test_changes_rejects_empty_newest_after_an_upcoming_event(self):
+        self.release(event("private-upcoming", start=";VALUE=DATE:20990102"))
+        self.feed.write_bytes(file_bytes())
+        for options in ((), ("--json",), ("--allow-first", "--json")):
+            with self.subTest(options=options):
+                self.assertEqual(
+                    self.run_cli("--changes", *options),
+                    (2, "", "ical-uid-audit: newest version of input 1: contains no VEVENTs\n"),
+                )
+
     def test_first_version_needs_an_explicit_choice(self):
         self.commit(calendar(LUNCH))
         self.assertEqual(self.report()[0], 2)
@@ -824,7 +834,7 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("unmatched accept entries 1", out)
         self.assertNotIn(rekeyed["fingerprint"], out)
 
-    def test_accept_only_suppresses_guessed_tzid_warning(self):
+    def test_history_never_emits_guessed_tzid_warning(self):
         tzid = "/private/clinic/Europe/Berlin"
         start = f";TZID={tzid}:20261019T120000"
         self.release(event("old", start=start))
@@ -833,7 +843,7 @@ class HistoryTest(unittest.TestCase):
         accept.write_text("")
         # Each CLI invocation needs a fresh parser time zone cache.
         script = Path(__file__).resolve().parents[1] / "ical_uid_audit.py"
-        for args in ((), ("--changes",), ("--accept", str(accept))):
+        for args in ((), ("--changes",), ("--accept", str(accept)), ("--json",)):
             with self.subTest(args=args):
                 result = subprocess.run(
                     [sys.executable, "-Walways", str(script), "history", *args, str(self.feed)],
@@ -842,12 +852,9 @@ class HistoryTest(unittest.TestCase):
                     timeout=10,
                     check=False,
                 )
-                self.assertEqual(result.returncode, 1)
-                if args:
-                    self.assertEqual(result.stderr, "")
-                else:
-                    self.assertIn(tzid, result.stderr)
-                    self.assertIn("GloballyUniqueTZIDGuessed", result.stderr)
+                self.assertEqual((result.returncode, result.stderr), (1, ""))
+                self.assertNotIn(tzid, result.stdout)
+                self.assertNotIn("GloballyUniqueTZIDGuessed", result.stdout)
 
     def test_accept_rekeyed_covers_pairing_and_direction(self):
         before = [event("A", "One"), event("B", "Two")]
