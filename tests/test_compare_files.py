@@ -90,6 +90,48 @@ class CompareFilesTest(unittest.TestCase):
                     self.assertIn(f'input {index}', err)
                     path.write_bytes(original)
 
+    def test_truncated_snapshots_are_input_errors(self):
+        feed = calendar(LUNCH)
+        closing = feed.index(b'END:VCALENDAR')
+        for index, path in enumerate((self.old, self.new), 1):
+            self.old.write_bytes(feed)
+            self.new.write_bytes(feed)
+            for cut in (closing + len(b'END:VCAL'), closing, feed.index(b'SUMMARY:') + 4):
+                with self.subTest(index=index, cut=cut):
+                    path.write_bytes(feed[:cut])
+                    code, out, err = self.cli('--changes', '--json')
+                    self.assertEqual((code, out), (2, ''))
+                    self.assertIn(f'input {index}', err)
+
+    def test_every_cut_before_complete_closing_line_is_an_input_error(self):
+        feed = calendar(LUNCH)
+        complete = feed.index(b'END:VCALENDAR') + len(b'END:VCALENDAR')
+        for index, path in enumerate((self.old, self.new), 1):
+            self.old.write_bytes(feed)
+            self.new.write_bytes(feed)
+            for cut in range(complete):
+                with self.subTest(index=index, cut=cut):
+                    path.write_bytes(feed[:cut])
+                    self.assertEqual(self.cli('--changes')[0], 2)
+
+    def test_complete_closing_line_can_vary_in_case_and_line_endings(self):
+        feed = calendar(LUNCH)
+        self.old.write_bytes(feed)
+        for newline in (b'\n', b'\r\n'):
+            for suffix in (b'', newline, newline + b' \t' + newline):
+                with self.subTest(newline=newline, suffix=suffix):
+                    candidate = feed.replace(b'\r\n', newline).rstrip(b'\r\n')
+                    self.new.write_bytes(candidate.replace(b'END:VCALENDAR', b'eNd:vCaLeNdAr') + suffix)
+                    self.assertEqual(self.cli('--changes')[0], 0)
+
+    def test_closing_line_must_be_the_last_non_blank_line(self):
+        feed = calendar(LUNCH)
+        self.old.write_bytes(feed)
+        self.new.write_bytes(feed + b'X-EXTRA:trailing content\r\n')
+        code, out, err = self.cli('--changes')
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('input 2', err)
+
     def test_history_only_options_and_input_count(self):
         for flags, paths in (
             (['--changes'], [self.new]),

@@ -790,6 +790,9 @@ def _utc_now():
 
 
 def _parse_release_snapshot(data):
+    last_line = next((line for line in reversed(data.splitlines()) if line.strip()), b"")
+    if last_line.upper() != b"END:VCALENDAR":
+        raise InputError("could not parse calendar: expected a final END:VCALENDAR line")
     events = parse(data, changes=True)
     if not events:
         raise InputError("contains no VEVENTs")
