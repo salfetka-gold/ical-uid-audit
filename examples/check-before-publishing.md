@@ -19,10 +19,10 @@ For a first publication the action checks for duplicates, but there is no older 
 
 ## Run the same check locally
 
-Install in a virtual environment with Python 3.11 or newer. Dependencies are resolved at install time. Generate the candidate in a checkout of the publishing branch and run `history` there without `--ref`.
+Install in a virtual environment with Python 3.11 or newer. The install command checks the release wheel's SHA-256. Dependencies are resolved at install time. Generate the candidate in a checkout of the publishing branch and run `history` there without `--ref`.
 
 ```sh
-python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl'
+python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl#sha256=682066ef8fa291c760e7164eaf7b63a7b92aebdcfd2dbaacc70ed25a68d6ccd9'
 ical-uid-audit history --revisions 2 --allow-first -- dist/calendar.ics
 ```
 

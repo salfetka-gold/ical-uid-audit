@@ -23,7 +23,7 @@ To check an unpublished candidate, check out the publishing branch, generate the
 With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the root of the repository that holds your feed:
 
 ```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl' \
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl#sha256=682066ef8fa291c760e7164eaf7b63a7b92aebdcfd2dbaacc70ed25a68d6ccd9' \
   ical-uid-audit history --revisions 2 -- dist/calendar.ics
 ```
 
