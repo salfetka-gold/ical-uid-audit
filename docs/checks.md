@@ -1,0 +1,42 @@
+# What the checks do
+
+| Mode | Inputs | Findings |
+| --- | --- | --- |
+| `unique` | One feed | `duplicate`: a UID and RECURRENCE-ID pair occurs more than once. |
+| `disjoint` | At least two feeds | `shared`: one finding per UID occurring in more than one feed. Also checks each feed for duplicates. |
+| `stable` | Before and after snapshots | `rekeyed`: a uniquely matching event changed its UID. Also checks each snapshot for duplicates. |
+| `overlaps` | One feed | `overlap`: a pair of non-recurring all-day events with different UIDs, identical summaries and intersecting date ranges. |
+| `history` | One feed in Git | Checks for duplicates per version and rekeys between adjacent usable versions. Add `--changes` for the release checks below. |
+
+An identity is the parsed UID and optional RECURRENCE-ID, including the latter's parameters. Recurrence exceptions can share a series UID when their recurrence IDs differ. Each duplicate finding points to the first occurrence and one later occurrence. Review both before merging or removing either. Use `disjoint` only when independent IDs are required; mirrors and filtered views can legitimately share UIDs.
+
+## Matching snapshots
+
+`stable` and `history` match each candidate key only if it occurs exactly once on each side. The key uses the parsed summary, start, end, duration, location, recurrence identifier, recurrence rules, recurrence dates, exclusions and status, including parameters. DTSTAMP does not count. Changed details can prevent a match; unchanged details can also describe different events. Check the match count before interpreting a pass. `--uid-counts` compares sets of UIDs, not identities or entries. No matching step expands recurrences.
+
+`overlaps` compares exact parsed SUMMARY text for non-cancelled all-day events. DTEND is exclusive. DURATION, if used instead of DTEND, must be a positive number of whole days. With neither, the event lasts one day. Intersecting all-day events can be legitimate. The check reports pairs for review, not which entry to keep.
+
+## Release checks
+
+`history --changes` adds four finding kinds:
+
+- `missing`: every upcoming identity disappeared, or at least 5 and at least 25% disappeared. The older event must not be cancelled. Events paired as `rekeyed` are not missing.
+- `shifted`: a nonzero common offset affects at least 3 and at least 25% of comparable upcoming pairs. Pairs must have the same unique identity in both versions and be non-recurring, non-cancelled and the same time type. Whole dates use days; timed pairs use seconds. Floating times use wall time. Zoned times compare instants, using the version's own VTIMEZONE when present. For repeated clock times take the first occurrence; for gaps use the offset before the change.
+- `geo`: unusable coordinates, including non-finite numbers and values outside latitude or longitude bounds. Parser errors limited to GEO on events are findings with `--changes`, not fatal input errors.
+- `undefined_timezone`: a TZID on `DTSTART`, `DTEND`, `EXDATE`, `RDATE` or `RECURRENCE-ID` has neither a matching VTIMEZONE in that version nor an exact IANA name or link in `tzdata`. These are per-version findings, one per affected VEVENT regardless of how many references are bad. Names inferred by stripping a vendor prefix are not definitions. Events using an IANA name without a definition are counted separately and do not fail this check. They can resolve directly against IANA data, even though [RFC 5545](https://datatracker.ietf.org/doc/html/rfc5545#section-3.2.19) calls for definitions. If portability matters, include VTIMEZONE.
+
+For comparisons, the cutoff is the newer Git version's committer time, or the current time for a working candidate. All-day events use the UTC cutoff date and floating times use the UTC clock without its zone. Unresolved starts cannot establish a shift or an upcoming start. An unbounded RRULE still counts as upcoming, and a comparable `UNTIL` can bound a series. `COUNT` and schedules that require expansion are counted but not judged. `unresolved_start_timezones` describes start-time resolution for comparisons, not all missing definitions.
+
+Only VEVENTs are audited. Neither this check nor the others validate every iCalendar rule or prove that the feed contains every event from its source.
+
+## Try the bundled examples
+
+Run these from a checkout with the CLI installed:
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `ical-uid-audit disjoint examples/base.ics examples/combined.ics` | 1 | One shared UID. |
+| `ical-uid-audit disjoint examples/base.ics examples/fixed.ics` | 0 | No shared UIDs. |
+| `ical-uid-audit stable --uid-counts examples/combined.ics examples/fixed.ics` | 1 | One of two matching events was rekeyed. |
+| `ical-uid-audit unique examples/fixed.ics` | 0 | No duplicate identities. |
+| `ical-uid-audit overlaps examples/overlaps.ics` | 1 | Two overlapping pairs. |

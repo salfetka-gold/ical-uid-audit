@@ -37,7 +37,7 @@ if [[ -n $audit ]]; then
     [[ -f $audit && -x $audit ]] || input_error 'test audit executable is not executable'
 else
     command -v -- "$python" >/dev/null || input_error 'Python executable not found; Python 3.11 or newer is required'
-    "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || input_error 'Python 3.11 or newer is required'
+    "$python" "$GITHUB_ACTION_PATH/scripts/check-python.py" || input_error 'Python 3.11 or newer is required'
     venv=$(mktemp -d "$RUNNER_TEMP/ical-uid-audit.XXXXXXXX") || input_error 'could not create a private environment'
     trap 'rm -rf -- "$venv"' EXIT
     "$python" -m venv "$venv" || input_error 'could not create a Python virtual environment'

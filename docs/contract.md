@@ -1,0 +1,88 @@
+# CI contract
+
+## Compatibility policy
+
+The CLI modes, options and defaults, action inputs and defaults, exit decisions, JSON field meanings and types, and fingerprint and accept-file rules below are public. Removing or renaming one, changing its type, or changing which valid inputs pass under an existing check is breaking and requires a new major release. Bug fixes can restore documented behavior; release notes will identify fixes that can change a result. Pin the release in CI and review the release notes before updating.
+
+Readers should ignore unknown JSON keys. New optional, informational keys may appear without changing `format_version`. New checks that can change an exit decision require a new explicit CLI switch and corresponding action opt-in, or a new major release. The meaning of existing check switches, including `--changes`, does not expand silently. Breaking JSON or fingerprint changes require a new `format_version` as well as a major release. Text and diagnostic wording are for people and may change. Internal Python functions are not a public interface.
+
+Python 3.11 through 3.15 are tested and supported in 1.0.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
+
+### Before freezing 1.0.0
+
+- `history --changes` could report an unresolved start yet pass. It now fails on an undefined reference unless accepted. This is an exit-decision change only for the opt-in release check. The action still defaults to `changes: 'false'`.
+- JSON had no format marker. Every JSON report now includes integer `format_version: 1`. This is additive, but exact-key consumers of earlier JSON must allow the field.
+- `stable` names a rekey check, not a guarantee of full equality. Renaming it or changing both revision defaults to match each other would cause churn without making CI safer. The existing names, flags, CLI default of 10 revisions, action default of 2 and first-publication behavior are unchanged.
+- Grouping is opt-in with `--changes` or `--accept`. Making it universal or changing existing fingerprints would break consumers or invalidate accepted findings, so both report profiles and existing fingerprints are retained.
+
+## Exit codes
+
+Input, option or parsing errors exit 2 in every mode and do not emit a report. Valid invocations can also exit 2 when inconclusive, as described below. With `--json`, a report, when produced, is one JSON object followed by a newline on stdout. Usage and input diagnostics go to stderr; there is no JSON error envelope. `--help` exits 0 and prints help, not a report.
+
+| Mode | 0: pass | 1: findings | 2: invalid or inconclusive |
+| --- | --- | --- | --- |
+| `unique` | No duplicates | At least one duplicate | Empty or invalid feed, wrong input count |
+| `disjoint` | No duplicates or shared UIDs | Duplicate or shared UID | Any empty or invalid feed, fewer than two inputs |
+| `stable` | At least one unique match, no findings | Duplicate or rekey | No unique matches and no findings, or invalid inputs. Without `--uid-counts`, an empty feed is invalid and an inconclusive comparison emits no report. With it, inconclusive comparisons and empty feeds can emit a report. |
+| `overlaps` | At least two eligible events, no invalid events or findings | At least one overlapping pair, even if some events are invalid | No findings and fewer than two eligible events or at least one invalid event (report emitted); or invalid input |
+| `history` | No unaccepted findings and newest pair is conclusive, or one usable version with `--allow-first` | Unaccepted finding in any audited version or pair | Invalid newest version, unavailable history, only one usable version in a shallow clone, or otherwise inconclusive with no unaccepted findings. A completed but inconclusive audit emits a report. |
+
+For `history`, a conclusive newest pair has a unique match or, with `--changes`, a shift-eligible pair or a comparable identity whose time type changed. An accepted finding spanning the newest pair also makes it conclusive. Accepting a finding in one version does not make an otherwise inconclusive pair pass. `--allow-first` never overrides findings or invalid input.
+
+## JSON format 1
+
+The following tables list guaranteed keys, except where marked conditional. Arrays can be empty. `int` denotes a JSON integer, not a boolean. Counts and positions are nonnegative, and positions are one-based. Ordering of object keys is not meaningful. Do not depend on finding order.
+
+| All reports | Type and meaning |
+| --- | --- |
+| `format_version` | int, currently `1` |
+| `mode` | string, exactly one CLI mode |
+| `events` | array of int VEVENT counts in input order (`history`: newest first) |
+| `issues` | array of finding objects, including accepted groups |
+
+| Mode or switch | Additional top-level keys |
+| --- | --- |
+| `unique`, `disjoint` | None |
+| `stable` | `compared` (int unique matches), `ambiguous_groups` (int keys on both sides but not unique), `excluded_events` (int entries missing summary/start) |
+| `stable --uid-counts` | `uid_counts` object in addition to `stable` keys |
+| `overlaps` | `eligible_events` (int), `excluded_events` (object with int counts `timed`, `recurring`, `cancelled`, `invalid`) |
+| `history` | `revisions` (array of strings: full Git IDs or `worktree`, newest first, aligned with `events`), `skipped_versions` (int), `comparisons` (array of adjacent comparison objects, newest pair first) |
+| `history --changes` or `history --accept FILE` | `unmatched_accept_entries` (int, zero if no entries), and grouped `issues` in place of ungrouped ones |
+| `history --changes` only | `unresolved_start_timezones` and `iana_timezones_without_definition` (arrays of int event counts, aligned with `events`); the latter counts events using at least one IANA name without a definition, even if another reference on the same event is undefined |
+
+- `uid_counts` has five int keys: `before`, `after`, `added`, `removed`, `retained`. Each UID contributes once per version, even with recurrence exceptions or duplicate entries.
+- Each history comparison has `inputs` (two ints `[older, newer]`), `compared`, `rekeyed`, `ambiguous_groups`, `excluded_events` (all int), and `uid_counts`. With `--changes` it also has a `changes` object with int keys: `upcoming` (distinct judged upcoming identities), `missing` (candidate losses before thresholds), `recurrences_not_judged` (old events with recurrences that could not be judged), `shift_eligible` (comparable pairs, including zero offsets), `value_type_changes` (pairs not compared because their time types differ).
+- An ungrouped finding has `kind` (string) and `refs` (array of `[input, event]` int pairs). The first VEVENT in the second input is `[2, 1]`. In history, input 1 is the newest version. Possible kinds: `duplicate` in `unique`, `disjoint`, `stable`, `history`; `shared` in `disjoint`; `rekeyed` in `stable` and `history`; `overlap` in `overlaps`.
+- A grouped history finding also has `inputs` (one int for a version or two `[older, newer]` ints for a comparison), `count` (int number of findings, not refs), `fingerprint` (64-character lowercase hex string), and `accepted` (boolean). `refs` concatenates all member refs. Grouping is by kind and version or adjacent comparison. `--changes` also allows `missing`, `shifted`, `geo`, `undefined_timezone`; `missing` refers only to older events, `shifted` to pairs. A `shifted` group adds `offsets`, an array of objects with `unit` (string `days` or `seconds`), `offset` (signed int), `count` (int).
+
+## Fingerprints
+
+A group fingerprint is lowercase SHA-256 hex over the ASCII JSON encoding of `[kind, sorted_members]`, with non-ASCII characters escaped, separators `,` and `:` and no extra whitespace or newline. Sort members lexicographically by their components before serializing, comparing strings by Unicode code point and offsets numerically within their unit. Preserve duplicates. An encoded identity is `[uid, recurrence]`: `uid` is parsed UID text and `recurrence` is empty without RECURRENCE-ID, or contains one pair `[parameter_hex, value_hex]`. These lowercase hex strings encode the parser's serialized RECURRENCE-ID parameters and value, separately.
+
+| Kind | One member of the sorted list |
+| --- | --- |
+| `duplicate` | Encoded identity, once for each extra occurrence |
+| `geo`, `undefined_timezone` | Encoded identity, once per affected event, regardless of coordinates or number of references |
+| `missing` | Encoded identity of each removed occurrence counted by the check |
+| `rekeyed` | `[old_identity, new_identity]`; direction and pairing matter |
+| `shifted` | `[old_identity, [unit, signed_offset]]`; offset is newer minus older |
+
+Feed paths, commit IDs, event positions, finding order and DTSTAMP do not contribute. A change to a RECURRENCE-ID or its parameters can change the identity and fingerprint. In JSON use the full digest; text currently shows a 20-character prefix.
+
+## Accept file
+
+Use `history --accept FILE`, with or without `--changes`. Each UTF-8 line has a lowercase hex fingerprint or a prefix of 20 to 64 characters. Strip leading and trailing whitespace; `#` begins a comment, and blank lines are ignored. A prefix matching more than one distinct digest in the audit, a malformed line or an unreadable file exits 2. Identical digests across groups all match. Unmatched entries are counted but do not fail the audit. An accepted finding remains in the report but no longer triggers exit 1. `--accept` alone groups and accepts duplicate and rekeyed findings; it does not turn on release checks.
+
+## Action inputs
+
+| Input | Default | Contract |
+| --- | --- | --- |
+| `files` | Required | Checkout-relative feed paths, one per line. Spaces in paths work; whitespace-only lines are ignored. |
+| `revisions` | `'2'` | Integer of at least 2 usable versions, newest first. |
+| `ref` | Empty | If set, a commit or branch already available locally; ignores the working file. |
+| `fail-on-findings` | `'true'` | Lowercase `'true'` or `'false'` only. With `'false'`, findings warn rather than fail; exit 2 still fails. |
+| `changes` | `'false'` | Lowercase `'true'` or `'false'` only. `'true'` enables `history --changes`. |
+| `accept` | Empty | One checkout-relative path, used for all feeds. Accept entries are matched independently per feed. |
+| `python` | `python3` | Executable with Python 3.11 or newer. The action installs into a private virtual environment and does not change `PATH`. |
+
+The action passes `--allow-first`, checks every listed feed and writes numbered summaries. It exits 2 if any check is invalid or inconclusive, even if another found issues. Otherwise it exits 1 for unaccepted findings unless warning mode is enabled, and 0 otherwise. It declares no action outputs.

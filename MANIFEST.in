@@ -1,2 +1,4 @@
 include action.yml
 include scripts/check-history.sh
+include scripts/check-python.py
+recursive-include docs *.md

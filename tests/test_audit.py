@@ -217,7 +217,12 @@ class UniqueTest(unittest.TestCase):
                     if flags:
                         self.assertEqual(
                             json.loads(actual),
-                            {"mode": "unique", "events": [len(events)], "issues": issues},
+                            {
+                                "format_version": 1,
+                                "mode": "unique",
+                                "events": [len(events)],
+                                "issues": issues,
+                            },
                         )
                     else:
                         self.assertIn(f"unique | events per input [{len(events)}]", actual)

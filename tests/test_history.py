@@ -349,6 +349,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(
             self.report()[1],
             {
+                "format_version": 1,
                 "mode": "history",
                 "revisions": ["worktree", before],
                 "events": [1, 1],
@@ -450,7 +451,8 @@ class HistoryTest(unittest.TestCase):
         code, report = self.report("--changes")
         self.assertEqual(code, 1)
         self.assertEqual(
-            [(i["kind"], i["refs"]) for i in report["issues"]], [("missing", [[2, 2]])]
+            [(i["kind"], i["refs"]) for i in report["issues"]],
+            [("undefined_timezone", [[2, 2]]), ("missing", [[2, 2]])],
         )
         counts = report["comparisons"][0]["changes"]
         self.assertEqual((counts["upcoming"], counts["recurrences_not_judged"]), (1, 0))
@@ -469,13 +471,20 @@ class HistoryTest(unittest.TestCase):
         )
         self.release(keep, event("retained", start=unknown), event("added", start=unknown))
         code, report = self.report("--changes")
-        self.assertEqual((code, report["issues"]), (0, []))
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(i["kind"], i["refs"]) for i in report["issues"]],
+            [
+                ("undefined_timezone", [[1, 2], [1, 3]]),
+                ("undefined_timezone", [[2, 2], [2, 4], [2, 5]]),
+            ],
+        )
         counts = report["comparisons"][0]["changes"]
         self.assertEqual((counts["upcoming"], counts["recurrences_not_judged"]), (2, 1))
         self.assertEqual((counts["shift_eligible"], counts["value_type_changes"]), (1, 0))
         self.assertEqual(report.get("unresolved_start_timezones"), [2, 3])
         code, out, err = self.run_cli("--changes")
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, err), (1, ""))
         for count in (2, 3):
             self.assertIn(f"unresolved start time zones {count}", out)
         self.assertNotIn("Audit/Unresolved", out)
@@ -497,9 +506,87 @@ class HistoryTest(unittest.TestCase):
         code, report = self.report("--changes")
         self.assertEqual(code, 1)
         self.assertEqual(
-            [(i["kind"], i["refs"]) for i in report["issues"]], [("missing", [[2, 2]])]
+            [(i["kind"], i["refs"]) for i in report["issues"]],
+            [("undefined_timezone", [[2, 2], [2, 3]]), ("missing", [[2, 2]])],
         )
         self.assertEqual(report["comparisons"][0]["changes"]["recurrences_not_judged"], 0)
+
+    def test_undefined_timezone_groups_properties_by_event_and_accepts_fingerprint(self):
+        keep = event("kept")
+        self.release(keep)
+        local = "20271215T130000"
+        unknown = ';TZID="UTC+01:15"'
+        self.release(
+            keep,
+            event(
+                "start",
+                start=f'{unknown};X-NOTE="other:parameter":{local}',
+                extra=f"DTEND{unknown}:{local}\n",
+            ),
+            event("end", extra=f'DTEND;TZID="Audit/Un\n defined":{local}\n'),
+            event(
+                "exclusion",
+                extra=f"EXDATE;TZID=Europe/Berlin:{local}\nEXDATE{unknown}:{local}\n",
+            ),
+            event("exception", extra=f"RECURRENCE-ID{unknown}:{local}\n"),
+            event("addition", extra=f"RDATE{unknown}:{local},{local}\n"),
+        )
+        self.assertEqual(self.run_cli()[0], 0)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["iana_timezones_without_definition"], [1, 0])
+        self.assertEqual(report["unresolved_start_timezones"], [1, 0])
+        (finding,) = report["issues"]
+        digest = finding["fingerprint"]
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(
+            finding,
+            {
+                "kind": "undefined_timezone",
+                "inputs": [1],
+                "count": 5,
+                "refs": [[1, n] for n in range(2, 7)],
+                "fingerprint": digest,
+                "accepted": False,
+            },
+        )
+        for flags in ((), ("--json",)):
+            code, out, err = self.run_cli("--changes", *flags)
+            self.assertEqual((code, err), (1, ""))
+            for private in (
+                "UTC+01:15",
+                "Audit/Undefined",
+                "Europe/Berlin",
+                "Private meeting",
+                local,
+            ):
+                self.assertNotIn(private, out)
+        accept = self.root / "accept.txt"
+        accept.write_text(f"{digest[:20]} # reviewed\n", encoding="utf-8")
+        self.assertEqual(self.report("--accept", str(accept))[1]["unmatched_accept_entries"], 1)
+        code, accepted = self.report("--changes", "--accept", str(accept))
+        self.assertEqual(code, 0)
+        self.assertEqual(accepted["issues"], [{**finding, "accepted": True}])
+
+    def test_custom_definition_is_local_to_each_version_and_iana_is_informational(self):
+        definition = (
+            "BEGIN:VTIMEZONE\nTZID:Audit/Local\nBEGIN:STANDARD\nDTSTART:19700101T000000\n"
+            "TZOFFSETFROM:+0200\nTZOFFSETTO:+0200\nEND:STANDARD\nEND:VTIMEZONE\n"
+        )
+        timed = event("local", start=";TZID=Audit/Local:20991210T100000")
+        iana = event("iana", start=";TZID=Europe/Berlin:20991210T100000")
+        alias = event("alias", start=";TZID=US/Eastern:20991210T100000")
+        self.commit(file_bytes(definition, timed, iana, alias))
+        self.commit(file_bytes(definition, timed, iana, alias, event("other")))
+        code, report = self.report("--changes")
+        self.assertEqual((code, report["issues"]), (0, []))
+        self.assertEqual(report["iana_timezones_without_definition"], [2, 2])
+        self.assertEqual(report["unresolved_start_timezones"], [0, 0])
+        self.commit(file_bytes(timed, iana, alias, event("other")))
+        code, report = self.report("--changes", "--revisions=2")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["unresolved_start_timezones"], [1, 0])
+        self.assertEqual([i["refs"] for i in report["issues"]], [[[1, 1]]])
 
     def test_missing_threshold_boundaries(self):
         minimum = MISSING_MIN

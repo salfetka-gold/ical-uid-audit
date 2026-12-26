@@ -14,7 +14,7 @@ inputs:
     description: Fail on findings (true) or warn instead (false).
     default: 'true'
   changes:
-    description: Check for missing events, common start-time shifts and unusable coordinates.
+    description: Check for missing events, common start-time shifts, unusable coordinates and undefined time zones.
     default: 'false'
   accept:
     description: One accept file path relative to the checkout, shared by all feeds.

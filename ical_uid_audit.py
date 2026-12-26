@@ -10,7 +10,9 @@ import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
+from importlib import resources
 from itertools import combinations
 from pathlib import Path
 
@@ -33,9 +35,11 @@ FIELDS = (
     "STATUS",
 )
 RECURRENCE_FIELDS = ("RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "EXRULE")
+TZID_FIELDS = ("DTSTART", "DTEND", "EXDATE", "RDATE", "RECURRENCE-ID")
 MISSING_MIN, MISSING_PERCENT = 5, 25
 SHIFTED_MIN, SHIFTED_PERCENT = 3, 25
 FINGERPRINT_LENGTH = 20
+FORMAT_VERSION = 1
 UNKNOWN_RECURRENCE = object()
 
 
@@ -55,6 +59,8 @@ class Event:
     cancelled: bool = False
     bad_geo: bool = False
     unresolved_start_timezone: bool = False
+    undefined_timezone: bool = False
+    iana_timezone_without_definition: bool = False
 
     @property
     def identity(self):
@@ -137,8 +143,27 @@ def _recurrence_end(event, start_kind):
     return None
 
 
+@lru_cache(maxsize=1)
+def _iana_zones():
+    # Use the portable IANA list, not local zone files or parser guesses.
+    data = resources.files("tzdata").joinpath("zones").read_text(encoding="ascii")
+    return frozenset(data.splitlines())
+
+
+def _event_tzids(event):
+    for field in TZID_FIELDS:
+        properties = event.get(field, [])
+        for prop in properties if isinstance(properties, list) else [properties]:
+            if "TZID" in prop.params:
+                tzids = prop.params["TZID"]
+                for tzid in tzids if isinstance(tzids, list) else [tzids]:
+                    yield field, tzid
+
+
 def _release_event(event, zones, provider):
     start, unresolved = _start(event, zones, provider)
+    undeclared = {tzid for _, tzid in _event_tzids(event) if tzid not in zones}
+    iana = _iana_zones()
     geos = event.get("GEO", [])
     if not isinstance(geos, list):
         geos = [geos]
@@ -156,6 +181,8 @@ def _release_event(event, zones, provider):
         "cancelled": str(event.get("STATUS", "")).upper() == "CANCELLED",
         "bad_geo": bad_geo,
         "unresolved_start_timezone": unresolved,
+        "undefined_timezone": bool(undeclared - iana),
+        "iana_timezone_without_definition": bool(undeclared & iana),
     }
 
 
@@ -655,11 +682,15 @@ def audit_history(
             refs = [[index, number] for _, number in issue["refs"]]
             issues.append({"kind": "duplicate", "refs": refs})
         if changes:
-            issues.extend(
-                {"kind": "geo", "refs": [[index, event.number]]}
-                for event in events
-                if event.bad_geo
-            )
+            for kind, attribute in (
+                ("geo", "bad_geo"),
+                ("undefined_timezone", "undefined_timezone"),
+            ):
+                issues.extend(
+                    {"kind": kind, "refs": [[index, event.number]]}
+                    for event in events
+                    if getattr(event, attribute)
+                )
     comparisons = []
     for newer in range(1, len(feeds)):
         result = audit("stable", [feeds[newer], feeds[newer - 1]], uid_counts=True)
@@ -694,6 +725,9 @@ def audit_history(
         report["unresolved_start_timezones"] = [
             sum(event.unresolved_start_timezone for event in events) for events in feeds
         ]
+        report["iana_timezones_without_definition"] = [
+            sum(event.iana_timezone_without_definition for event in events) for events in feeds
+        ]
     if changes or accept is not None:
         report["issues"], report["unmatched_accept_entries"] = _group_findings(
             issues, feeds, entries
@@ -716,6 +750,8 @@ def _render_history(report: dict) -> str:
         if "unresolved_start_timezones" in report:
             unresolved = report["unresolved_start_timezones"][index - 1]
             row += f" | unresolved start time zones {unresolved}"
+            iana = report["iana_timezones_without_definition"][index - 1]
+            row += f" | IANA zones without definitions (events) {iana}"
         if index <= len(report["comparisons"]):
             result = report["comparisons"][index - 1]
             row += (
@@ -859,7 +895,10 @@ def main(argv=None) -> int:
     except InputError as exc:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(report, sort_keys=True) if args.json else render(report))
+    if args.json:
+        print(json.dumps({"format_version": FORMAT_VERSION, **report}, sort_keys=True))
+    else:
+        print(render(report))
     findings = any(not item.get("accepted") for item in report["issues"])
     if args.mode == "history" and not findings:
         if not report["comparisons"]:

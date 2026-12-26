@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -188,6 +189,50 @@ class ActionTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
         self.assertIn("no earlier version to compare", self.summary.read_text())
+
+    def test_declared_inputs_and_default_values(self):
+        action = (PROJECT / "action.yml").read_text(encoding="utf-8")
+        inputs = action.split("\ninputs:\n", 1)[1].split("\nruns:\n", 1)[0]
+        self.assertEqual(
+            dict(
+                re.findall(
+                    r"^  ([\w-]+):\n    description: [^\n]+\n    (required: true|default: [^\n]+)$",
+                    inputs,
+                    re.MULTILINE,
+                )
+            ),
+            {
+                "files": "required: true",
+                "revisions": "default: '2'",
+                "ref": "default: ''",
+                "fail-on-findings": "default: 'true'",
+                "changes": "default: 'false'",
+                "accept": "default: ''",
+                "python": "default: python3",
+            },
+        )
+        for key in ("REVISIONS", "REF", "FAIL_ON_FINDINGS", "CHANGES", "ACCEPT", "PYTHON"):
+            self.env.pop(f"AUDIT_{key}")
+        self.commit(LUNCH)
+        bad = (
+            b'BEGIN:VEVENT\r\nUID:bad-tz\r\nDTSTART;TZID="UTC-19:00":20991209T123000\r\n'
+            b"SUMMARY:Synthetic\r\nEND:VEVENT\r\n"
+        )
+        (self.repo / self.feed).write_bytes(
+            calendar(LUNCH).replace(b"END:VCALENDAR", bad + b"END:VCALENDAR")
+        )
+        self.assertEqual(self.run_script().returncode, 0)
+        result = self.run_script(AUDIT_CHANGES="true")
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        prefix = next(
+            row.rsplit(" | ", 1)[1]
+            for row in result.stdout.splitlines()
+            if row.startswith("undefined_timezone |")
+        )
+        self.assertNotIn("UTC-19:00", self.summary.read_text())
+        (self.repo / "accept.txt").write_text(f"{prefix}\n", encoding="utf-8")
+        result = self.run_script(AUDIT_CHANGES="true", AUDIT_ACCEPT="accept.txt")
+        self.assertEqual(result.returncode, 0)
 
     def test_inconclusive_comparison_still_fails_in_warning_mode(self):
         self.commit(LUNCH)

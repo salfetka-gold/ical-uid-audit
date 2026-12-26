@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.11", "3.13", "3.15"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,7 +23,7 @@ jobs:
           status=0
           ical-uid-audit stable examples/combined.ics examples/fixed.ics --uid-counts --json > uid-audit.json || status=$?
           test "$status" -eq 1
-          python -c 'import json; assert json.load(open("uid-audit.json"))["uid_counts"] == {"before": 2, "after": 2, "added": 1, "removed": 1, "retained": 1}'
+          jq -e '.uid_counts == {"before": 2, "after": 2, "added": 1, "removed": 1, "retained": 1}' uid-audit.json
       - run: |
           status=0
           ical-uid-audit overlaps examples/overlaps.ics || status=$?
