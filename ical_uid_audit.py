@@ -54,6 +54,7 @@ class Event:
     until: date | object | None = None
     cancelled: bool = False
     bad_geo: bool = False
+    unresolved_start_timezone: bool = False
 
     @property
     def identity(self):
@@ -92,6 +93,17 @@ def _time_type(value):
     return "date" if isinstance(value, date) else None
 
 
+def _local_to_utc(value, zone):
+    # RFC 5545 Section 3.3.5: take the first occurrence in a fold.
+    local = value.replace(tzinfo=zone, fold=0)
+    instant = local.astimezone(UTC)
+    # In a gap some providers pick the new offset even with fold=0. That
+    # instant round-trips to an earlier wall time. Use the old offset instead.
+    wall = value.replace(tzinfo=None)
+    returned = instant.astimezone(zone).replace(tzinfo=None)
+    return instant + (wall - returned) if returned < wall else instant
+
+
 def _start(event, zones, provider):
     prop = event.get("DTSTART")
     value = getattr(prop, "dt", None)
@@ -102,14 +114,14 @@ def _start(event, zones, provider):
             # For comparisons, use this version's definition instead.
             zone = zones.get(tzid) or provider.timezone(tzid)
             if zone is None:
-                return None
-            value = value.replace(tzinfo=zone, fold=0)
+                return None, True
+            return _local_to_utc(value, zone), False
         if value.utcoffset() is not None:
             value = value.astimezone(UTC)
-    return value if isinstance(value, date) else None
+    return (value if isinstance(value, date) else None), False
 
 
-def _recurrence_end(event, start):
+def _recurrence_end(event, start_kind):
     rule = event.get("RRULE")
     if isinstance(rule, list) or "EXRULE" in event or (rule and "COUNT" in rule):
         return UNKNOWN_RECURRENCE
@@ -119,14 +131,14 @@ def _recurrence_end(event, start):
         return UNKNOWN_RECURRENCE
     if rule:
         until = rule["UNTIL"]
-        if len(until) == 1 and _time_type(until[0]) == _time_type(start) is not None:
+        if len(until) == 1 and _time_type(until[0]) == start_kind is not None:
             return until[0]
         return UNKNOWN_RECURRENCE
     return None
 
 
 def _release_event(event, zones, provider):
-    start = _start(event, zones, provider)
+    start, unresolved = _start(event, zones, provider)
     geos = event.get("GEO", [])
     if not isinstance(geos, list):
         geos = [geos]
@@ -140,14 +152,15 @@ def _release_event(event, zones, provider):
     return {
         "start": start,
         "recurring": any(field in event for field in RECURRENCE_FIELDS),
-        "until": _recurrence_end(event, start),
+        "until": _recurrence_end(event, "zoned" if unresolved else _time_type(start)),
         "cancelled": str(event.get("STATUS", "")).upper() == "CANCELLED",
         "bad_geo": bad_geo,
+        "unresolved_start_timezone": unresolved,
     }
 
 
-def parse(data: bytes, *, changes: bool = False) -> list[Event]:
-    if changes:
+def parse(data: bytes, *, changes: bool = False, quiet_tzid: bool = False) -> list[Event]:
+    if changes or quiet_tzid:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", GloballyUniqueTZIDGuessed)
             return _parse(data, changes)
@@ -436,7 +449,11 @@ def _at_or_after(value, reference):
 def _upcoming(event, reference):
     if event.until is not None:
         return _at_or_after(event.until, reference)
-    if event.recurring and not event.recurrence and event.start is not None:
+    if (
+        event.recurring
+        and not event.recurrence
+        and (event.start is not None or event.unresolved_start_timezone)
+    ):
         return True  # Unbounded master.
     return _at_or_after(event.start, reference)
 
@@ -529,13 +546,14 @@ def _accept_entries(path):
     return entries
 
 
-def _fingerprint(kind, identities):
-    encoded = [
-        (uid, [(p.hex(), v.hex()) for p, v in recurrence])
-        for uid, recurrence in sorted(identities)
-    ]
+def _encoded_identity(identity):
+    uid, recurrence = identity
+    return uid, [(p.hex(), v.hex()) for p, v in recurrence]
+
+
+def _fingerprint(kind, affected):
     return sha256(
-        json.dumps([kind, encoded], separators=(",", ":")).encode("ascii")
+        json.dumps([kind, sorted(affected)], separators=(",", ":")).encode("ascii")
     ).hexdigest()
 
 
@@ -546,16 +564,23 @@ def _group_findings(issues, feeds, entries):
         groups[issue["kind"], tuple(inputs)].append(issue)
     result = []
     for (kind, inputs), group in groups.items():
-        identities, refs = [], []
+        affected, refs = [], []
         for issue in group:
             refs.extend(issue["refs"])
-            identities.extend({feeds[i - 1][n - 1].identity for i, n in issue["refs"]})
+            identities = [feeds[i - 1][n - 1].identity for i, n in issue["refs"]]
+            if kind == "rekeyed":
+                affected.append(tuple(map(_encoded_identity, identities)))
+            elif kind == "shifted":
+                affected.append((_encoded_identity(identities[0]), issue["offset"]))
+            else:
+                # Duplicate has two refs to the same identity. Count it once per finding.
+                affected.append(_encoded_identity(identities[0]))
         item = {
             "kind": kind,
             "inputs": list(inputs),
             "count": len(group),
             "refs": refs,
-            "fingerprint": _fingerprint(kind, identities),
+            "fingerprint": _fingerprint(kind, affected),
             "accepted": False,
         }
         if kind == "shifted":
@@ -596,7 +621,7 @@ def audit_history(
     times = []
     for label, data, stamp in _versions(path, ref, timestamps=changes):
         try:
-            events = parse(data, changes=changes)
+            events = parse(data, changes=changes, quiet_tzid=accept is not None)
             if not events:
                 raise InputError("contains no VEVENTs")
         except InputError as exc:
@@ -665,6 +690,10 @@ def audit_history(
         "comparisons": comparisons,
         "issues": issues,
     }
+    if changes:
+        report["unresolved_start_timezones"] = [
+            sum(event.unresolved_start_timezone for event in events) for events in feeds
+        ]
     if changes or accept is not None:
         report["issues"], report["unmatched_accept_entries"] = _group_findings(
             issues, feeds, entries
@@ -684,6 +713,9 @@ def _render_history(report: dict) -> str:
             duplicates[issue["refs"][0][0]] += issue.get("count", 1)
     for index, (label, events) in enumerate(zip(versions, report["events"], strict=True), 1):
         row = f"{label[:12]:<12}  events {events} | duplicates {duplicates[index]}"
+        if "unresolved_start_timezones" in report:
+            unresolved = report["unresolved_start_timezones"][index - 1]
+            row += f" | unresolved start time zones {unresolved}"
         if index <= len(report["comparisons"]):
             result = report["comparisons"][index - 1]
             row += (

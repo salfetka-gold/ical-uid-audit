@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -437,6 +438,69 @@ class HistoryTest(unittest.TestCase):
             1,
         )
 
+    def test_missing_unbounded_series_with_unresolved_tzid(self):
+        past = event("keep", start=";VALUE=DATE:20260831")
+        series = event(
+            "series",
+            start=";TZID=Audit/Unresolved:20260831T120000",
+            extra="RRULE:FREQ=WEEKLY\n",
+        )
+        self.release(past, series)
+        self.release(past)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(i["kind"], i["refs"]) for i in report["issues"]], [("missing", [[2, 2]])]
+        )
+        counts = report["comparisons"][0]["changes"]
+        self.assertEqual((counts["upcoming"], counts["recurrences_not_judged"]), (1, 0))
+        self.assertEqual(report["unresolved_start_timezones"], [0, 1])
+
+    def test_counts_unresolved_tzids_in_both_versions_without_guessing(self):
+        unknown = ";TZID=Audit/Unresolved:20261019T100000"
+        utc = ":20261019T100000Z"
+        keep = event("keep", "Kept", start=utc)
+        self.release(
+            keep,
+            event("removed", start=unknown),
+            event("retained", start=utc),
+            event("count", start=unknown, extra="RRULE:FREQ=WEEKLY;COUNT=2\n"),
+            event("exception", start=unknown, extra="RECURRENCE-ID:20261019T100000Z\n"),
+        )
+        self.release(keep, event("retained", start=unknown), event("added", start=unknown))
+        code, report = self.report("--changes")
+        self.assertEqual((code, report["issues"]), (0, []))
+        counts = report["comparisons"][0]["changes"]
+        self.assertEqual((counts["upcoming"], counts["recurrences_not_judged"]), (2, 1))
+        self.assertEqual((counts["shift_eligible"], counts["value_type_changes"]), (1, 0))
+        self.assertEqual(report.get("unresolved_start_timezones"), [2, 3])
+        code, out, err = self.run_cli("--changes")
+        self.assertEqual((code, err), (0, ""))
+        for count in (2, 3):
+            self.assertIn(f"unresolved start time zones {count}", out)
+        self.assertNotIn("Audit/Unresolved", out)
+
+    def test_utc_until_is_comparable_with_unresolved_start_tzid(self):
+        keep = event("keep", start=";VALUE=DATE:20260831")
+        self.release(
+            keep,
+            *(
+                event(
+                    f"series-{n}",
+                    start=";TZID=Audit/Unresolved:20260801T120000",
+                    extra=f"RRULE:FREQ=WEEKLY;UNTIL={limit}\n",
+                )
+                for n, limit in enumerate(("20260901T120000Z", "20260901T115959Z"))
+            ),
+        )
+        self.release(keep)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(i["kind"], i["refs"]) for i in report["issues"]], [("missing", [[2, 2]])]
+        )
+        self.assertEqual(report["comparisons"][0]["changes"]["recurrences_not_judged"], 0)
+
     def test_missing_threshold_boundaries(self):
         minimum = MISSING_MIN
         # With exactly minimum removals, this is the largest denominator that flags.
@@ -588,6 +652,38 @@ class HistoryTest(unittest.TestCase):
                     ],
                 )
 
+    def test_vtimezone_gap_uses_pre_transition_offset_and_fold_uses_first_occurrence(self):
+        zone = (
+            "BEGIN:VTIMEZONE\nTZID:Europe/Berlin\n"
+            "BEGIN:DAYLIGHT\nDTSTART:19700329T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\nEND:DAYLIGHT\n"
+            "BEGIN:STANDARD\nDTSTART:19701025T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\n"
+            "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nEND:STANDARD\nEND:VTIMEZONE\n"
+        )
+        for day, correct, wrong, offset in (
+            ("20300331", "013000", "003000", -3600),
+            ("20301027", "003000", "013000", 3600),
+        ):
+            local = f";TZID=Europe/Berlin:{day}T023000"
+            for time, expected in ((correct, 0), (wrong, 1)):
+                with self.subTest(day=day, time=time):
+                    self.release(
+                        *(event(f"event-{n}", start=local) for n in range(SHIFTED_MIN)), zone
+                    )
+                    utc = f":{day}T{time}Z"
+                    self.release(*(event(f"event-{n}", start=utc) for n in range(SHIFTED_MIN)))
+                    code, report = self.report("--changes", "--revisions=2")
+                    self.assertEqual(code, expected)
+                    if expected:
+                        (finding,) = report["issues"]
+                        self.assertEqual(finding["kind"], "shifted")
+                        self.assertEqual(
+                            finding["offsets"],
+                            [{"unit": "seconds", "offset": offset, "count": SHIFTED_MIN}],
+                        )
+                    else:
+                        self.assertEqual(report["issues"], [])
+
     def test_geo_only_is_a_finding_and_other_parser_errors_remain_errors(self):
         keep = event("clean-private", extra="GEO:-90;180\n")
         invalid = ("private;0", "91;0", "0;-181", "nan;0", "0;inf")
@@ -640,6 +736,90 @@ class HistoryTest(unittest.TestCase):
         self.assertIn(f"{rekeyed['fingerprint'][:20]} | accepted", out)
         self.assertIn("unmatched accept entries 1", out)
         self.assertNotIn(rekeyed["fingerprint"], out)
+
+    def test_accept_only_suppresses_guessed_tzid_warning(self):
+        tzid = "/private/clinic/Europe/Berlin"
+        start = f";TZID={tzid}:20261019T120000"
+        self.release(event("old", start=start))
+        self.release(event("new", start=start))
+        accept = self.root / "accept.txt"
+        accept.write_text("")
+        # Each CLI invocation needs a fresh parser time zone cache.
+        script = Path(__file__).resolve().parents[1] / "ical_uid_audit.py"
+        for args in ((), ("--changes",), ("--accept", str(accept))):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-Walways", str(script), "history", *args, str(self.feed)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                if args:
+                    self.assertEqual(result.stderr, "")
+                else:
+                    self.assertIn(tzid, result.stderr)
+                    self.assertIn("GloballyUniqueTZIDGuessed", result.stderr)
+
+    def test_accept_rekeyed_covers_pairing_and_direction(self):
+        before = [event("A", "One"), event("B", "Two")]
+        after = [event("C", "One"), event("D", "Two")]
+        self.release(*before)
+        self.feed.write_bytes(file_bytes(*after))
+        accept = self.root / "accept.txt"
+        accept.write_text("")
+        args = ("--accept", str(accept), "--revisions=2")
+        code, found = self.report(*args)
+        self.assertEqual(code, 1)
+        (original,) = found["issues"]
+        accept.write_text(original["fingerprint"])
+        self.feed.write_bytes(file_bytes(*after[::-1]))
+        self.assertEqual(self.report(*args)[0], 0)
+        for old, new in ((before, [event("D", "One"), event("C", "Two")]), (after, before)):
+            with self.subTest(new=new):
+                if old is after:
+                    self.release(*old)
+                self.feed.write_bytes(file_bytes(*new))
+                code, found = self.report(*args)
+                (finding,) = found["issues"]
+                self.assertEqual(
+                    (code, finding["accepted"], found["unmatched_accept_entries"]),
+                    (1, False, 1),
+                )
+                self.assertNotEqual(finding["fingerprint"], original["fingerprint"])
+
+    def test_accept_shifted_covers_each_identity_and_its_signed_offset(self):
+        def snapshot(first, second):
+            return [
+                event(f"{group}-{n}", start=f":20271019T{hour}0000Z")
+                for group, hour in enumerate((first, second))
+                for n in range(SHIFTED_MIN)
+            ]
+
+        before = snapshot("12", "12")
+        self.release(*before)
+        self.release(*snapshot("13", "14"))
+        code, found = self.report("--changes", "--revisions=2")
+        self.assertEqual(code, 1)
+        (original,) = found["issues"]
+        accept = self.root / "accept.txt"
+        accept.write_text(original["fingerprint"])
+        args = ("--changes", "--accept", str(accept), "--revisions=2")
+        self.release(*before)
+        self.release(*snapshot("13", "14")[::-1])
+        self.assertEqual(self.report(*args)[0], 0)
+        for hours in (("13", "15"), ("14", "13"), ("11", "14")):
+            with self.subTest(hours=hours):
+                self.release(*before)
+                self.release(*snapshot(*hours))
+                code, found = self.report(*args)
+                (finding,) = found["issues"]
+                self.assertEqual(
+                    (code, finding["accepted"], found["unmatched_accept_entries"]),
+                    (1, False, 1),
+                )
+                self.assertNotEqual(finding["fingerprint"], original["fingerprint"])
 
     def test_fingerprint_stable_under_order_stamps_and_commit_and_addition_changes_it(self):
         past = event("past", start=";VALUE=DATE:20260801")

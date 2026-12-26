@@ -59,10 +59,10 @@ For a pip install and publishing examples, see [Check a feed before publishing](
 Add `--changes` to `history`. The cutoff is the newer version's Git committer time, or the current time for a working copy. The check looks at old start times at or after the cutoff. It uses the UTC date for all-day events and the UTC clock without a zone for floating times.
 
 - `missing` flags loss of every upcoming identity, or loss of at least 5 and at least 25% of upcoming identities. Identity means UID and RECURRENCE-ID. Old cancellations and past events do not count. Events paired as `rekeyed` are not missing.
-- `shifted` flags a nonzero offset shared by at least 3 and at least 25% of the comparable upcoming pairs with the same identity. Pairs must be unique, non-recurring and not cancelled. Zoned times are compared as instants using the feed's VTIMEZONE when present. Floating times use wall time, and DATE values use whole days. Equivalent instants are not shifts. Changes of value type are counted but not compared. Starts whose time zone cannot be resolved are not compared.
+- `shifted` flags a nonzero offset shared by at least 3 and at least 25% of the comparable upcoming pairs with the same identity. Pairs must be unique, non-recurring and not cancelled. Zoned times are compared as instants using the feed's VTIMEZONE when present. At a clock change, a repeated time means its first occurrence and a skipped time uses the offset before the change. Floating times use wall time, and DATE values use whole days. Equivalent instants are not shifts. Changes of value type are counted but not compared.
 - `geo` flags events with unusable coordinates in any audited version. An event with only GEO parser errors does not stop the rest of the audit. Other parser errors and an empty newest version are still errors.
 
-Recurrences are not expanded. An unbounded RRULE with a usable start counts as upcoming. For a rule with `UNTIL`, the check uses that limit. Rules with `COUNT` and schedules that cannot be judged without expansion are counted but not judged. `--changes` can conclude a comparison from comparable upcoming identities even when no stable signatures match.
+Recurrences are not expanded. An unbounded RRULE counts as upcoming even if its start time zone cannot be resolved. For a rule with `UNTIL`, the check uses that limit when it can be compared. Rules with `COUNT` and schedules that cannot be judged without expansion are counted but not judged. The report counts events with unresolved start time zones in each version. Those starts are not used to judge whether an event is upcoming or shifted. `--changes` can conclude a comparison from comparable upcoming identities even when no stable signatures match.
 
 ### Accept an intentional change
 
@@ -97,7 +97,15 @@ missing | versions 2 -> 1 | count 1 | e2d5f43acdd21ea712df | accepted
 
 Use one lowercase hex fingerprint or prefix per line in the UTF-8 accept file. `#` starts a comment. Text prints the first 20 hex characters of the SHA-256 fingerprint. That is 80 bits, enough to make accidental prefix collisions very unlikely in an audit. JSON includes all 64 characters. Both formats show accepted groups. Unmatched entries do not fail the check. An unreadable file, malformed entry or ambiguous prefix exits 2.
 
-Acceptance is tied to the finding kind and affected identities, not the commit or feed path. Adding an affected event changes the fingerprint. `--accept` works without `--changes` for `rekeyed` and `duplicate`. It does not enable the release checks by itself.
+Each fingerprint covers the kind and the following data, independent of event order, DTSTAMP, commit ID and feed path:
+
+- `missing`: the removed identities.
+- `shifted`: each shifted identity with its signed offset and unit (seconds or days).
+- `rekeyed`: the directed pairs of old and new identities.
+- `duplicate`: the repeated identity once for each extra occurrence in the version.
+- `geo`: the identity of each affected event, not its coordinates.
+
+`--accept` works without `--changes` for `rekeyed` and `duplicate`. It does not enable the release checks by itself.
 
 ## Other modes
 
@@ -202,7 +210,7 @@ For `unique`, an empty calendar or invalid identity input causes exit 2. The `st
 
 On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`. In `history`, inputs are versions numbered newest first. Its JSON report includes the full commit IDs and UID counts for each comparison.
 
-With `--changes` or `--accept`, history groups `issues` by kind and adjacent comparison. `duplicate` and `geo` are grouped by version. Each group includes `inputs`, `count`, `refs`, `fingerprint` and `accepted`. `unmatched_accept_entries` counts entries that matched no group in that audit.
+With `--changes` or `--accept`, history groups `issues` by kind and adjacent comparison. `duplicate` and `geo` are grouped by version. Each group includes `inputs`, `count`, `refs`, `fingerprint` and `accepted`. `unmatched_accept_entries` counts entries that matched no group in that audit. With `--changes`, `unresolved_start_timezones` gives one count per version, in the same order as `events`.
 
 When the parser can identify affected events, `disjoint`, `stable`, and `unique` report the input number, the position of the first affected VEVENT (starting at 1), and the number of affected events. For example, `input 1: event 3 has a GEO parser error (2 events with parser errors)` means you should check the coordinates of the third event first. The diagnostic omits paths, property values, and raw parser messages. Other parsing failures can still produce a file-level error.
 
