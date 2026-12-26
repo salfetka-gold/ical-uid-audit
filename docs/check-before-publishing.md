@@ -116,8 +116,8 @@ jobs:
         id: deployment
 ```
 
-For the first publication, dispatch manually with `first_publication` checked to compare the candidate with itself. This checks that the file is complete and has no duplicates, bad coordinates or undefined time zones, but does not check for changes.
+For the first publication, dispatch manually with `first_publication` checked to compare the candidate with itself. This checks that the file is complete and has no duplicates, bad coordinates or undefined time zones, but does not check for changes. Like any `stable --changes` run it needs a [conclusive pair](contract.md#exit-codes): if no event has both a summary and a start, it can exit 2 without findings.
 
-Later runs need the published feed to exist at `CALENDAR_URL`. An HTTP error, an invalid calendar or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
+Later runs need the published feed to exist at `CALENDAR_URL`. An HTTP error, a file the audit cannot parse, a missing final `END:VCALENDAR` line or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
 
 Repeat the check for each feed. To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history.
