@@ -414,6 +414,98 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([i["kind"] for i in report["issues"]], ["rekeyed"])
         self.assertEqual(report["comparisons"][0]["changes"]["missing"], 0)
 
+    def test_missing_possible_replacement_is_informational(self):
+        self.release(event("old", "Meeting"))
+        self.release(event("new", "Unrelated", extra="LOCATION:Room\n"))
+        code, without_hint = self.report("--changes", "--revisions=2")
+        self.assertEqual(code, 1)
+        (original,) = without_hint["issues"]
+        self.assertEqual(
+            (original["kind"], original["count"], original["refs"]), ("missing", 1, [[2, 1]])
+        )
+        self.assertEqual(
+            original["fingerprint"],
+            "47dcbad66e2932799c8201746f81742be84a6b0f902315d28cef96cb1dace8c2",
+        )
+        self.assertNotIn("possible_replacements", original)
+        accept = self.root / "accept.txt"
+        accept.write_text(original["fingerprint"] + "\n")
+
+        self.release(event("old", "Meeting"))
+        self.release(event("new", "Meeting", extra="LOCATION:Room\n"))
+        code, with_hint = self.report("--changes", "--revisions=2")
+        self.assertEqual(code, 1)
+        self.assertEqual(with_hint["issues"], [original | {"possible_replacements": 1}])
+        self.assertEqual(with_hint["comparisons"], without_hint["comparisons"])
+        code, out, err = self.run_cli("--changes", "--revisions=2")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(" | possible replacements 1", out)
+        code, accepted = self.report("--changes", "--revisions=2", "--accept", str(accept))
+        self.assertEqual(code, 0)
+        self.assertEqual(accepted["unmatched_accept_entries"], 0)
+        self.assertEqual(accepted["issues"], [with_hint["issues"][0] | {"accepted": True}])
+
+    def test_missing_possible_replacement_excludes_cancelled_counterpart(self):
+        old = event("old", "Meeting")
+        cancelled = event("cancelled", "Meeting", extra="STATUS:CANCELLED\n")
+        active = event("active", "Meeting", extra="STATUS:CONFIRMED\n")
+        for after in ((cancelled,), (cancelled, active)):
+            with self.subTest(counterparts=len(after)):
+                self.release(old)
+                self.release(*after)
+                code, report = self.report("--changes", "--revisions=2")
+                self.assertEqual(code, 1)
+                (issue,) = report["issues"]
+                self.assertEqual(
+                    (issue["kind"], issue["count"], issue["refs"]), ("missing", 1, [[2, 1]])
+                )
+                self.assertEqual(
+                    issue["fingerprint"],
+                    "47dcbad66e2932799c8201746f81742be84a6b0f902315d28cef96cb1dace8c2",
+                )
+                self.assertNotIn("possible_replacements", issue)
+
+    def test_missing_replacement_requires_unique_keys_and_new_uid(self):
+        old = event("old", "Meeting")
+        new = event("new", "Meeting", extra="STATUS:CONFIRMED\n")
+        for case, before, after in (
+            ("ambiguous older", (old, event("old-2", "Meeting")), (new,)),
+            (
+                "ambiguous newer",
+                (old,),
+                (new, event("new-2", "Meeting", extra="STATUS:TENTATIVE\n")),
+            ),
+            ("existing UID", (old, event("new", "Past", start=";VALUE=DATE:20260831")), (new,)),
+        ):
+            with self.subTest(case=case):
+                self.release(*before)
+                self.release(*after)
+                code, report = self.report("--changes", "--revisions=2")
+                self.assertEqual(code, 1)
+                (issue,) = report["issues"]
+                self.assertEqual(issue["kind"], "missing")
+                self.assertNotIn("possible_replacements", issue)
+
+    def test_missing_possible_replacements_for_series_and_exception(self):
+        def series(uid, location):
+            return (
+                event(uid, "Class", extra=f"RRULE:FREQ=WEEKLY\nLOCATION:{location}\n"),
+                event(
+                    uid, "Class", start=";VALUE=DATE:20261027",
+                    extra=f"RECURRENCE-ID;VALUE=DATE:20261026\nLOCATION:{location}\n",
+                ),
+            )
+
+        self.release(*series("old", "One"), event("removed", "Other"))
+        self.release(*series("new", "Two"))
+        code, report = self.report("--changes", "--revisions=2")
+        self.assertEqual(code, 1)
+        (issue,) = report["issues"]
+        self.assertEqual(
+            (issue["kind"], issue["count"], issue["possible_replacements"]), ("missing", 3, 2)
+        )
+        self.assertEqual(issue["refs"], [[2, 1], [2, 2], [2, 3]])
+
     def test_missing_recurring_masters_and_exception(self):
         past = ";VALUE=DATE:20260831"
         keep = event("keep", start=past)

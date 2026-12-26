@@ -584,6 +584,28 @@ def _fingerprint(kind, affected):
     ).hexdigest()
 
 
+def _possible_replacements(old, new, refs):
+    # The first two signature fields are SUMMARY and DTSTART, with parameters.
+    old_keys = Counter(event.signature[:2] for event in old if event.signature is not None)
+    old_uids = {event.uid for event in old}
+    new_keys = defaultdict(list)
+    for event in new:
+        if event.signature is not None:
+            new_keys[event.signature[:2]].append(event)
+    count = 0
+    for _, number in refs:
+        event = old[number - 1]
+        if event.signature is None:
+            continue
+        key = event.signature[:2]
+        candidates = new_keys.get(key, ())
+        if old_keys[key] == len(candidates) == 1:
+            candidate = candidates[0]
+            if not candidate.cancelled and candidate.uid not in old_uids:
+                count += 1
+    return count
+
+
 def _group_findings(issues, feeds, entries):
     groups = defaultdict(list)
     for issue in issues:
@@ -616,6 +638,10 @@ def _group_findings(issues, feeds, entries):
                 {"unit": unit, "offset": amount, "count": count}
                 for (unit, amount), count in sorted(offsets.items())
             ]
+        elif kind == "missing":
+            old, new = (feeds[i - 1] for i in inputs)
+            if replacements := _possible_replacements(old, new, refs):
+                item["possible_replacements"] = replacements
         result.append(item)
     fingerprints = {item["fingerprint"] for item in result}
     accepted = set()
@@ -782,6 +808,8 @@ def _render_history(report: dict) -> str:
                     f"{offset['offset']:+d} {offset['unit']} ({offset['count']})"
                     for offset in item["offsets"]
                 )
+            if "possible_replacements" in item:
+                row += f" | possible replacements {item['possible_replacements']}"
             if item["accepted"]:
                 row += " | accepted"
             rows.append(row)
