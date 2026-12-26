@@ -6,7 +6,7 @@ The CLI modes, options and defaults, action inputs and defaults, exit decisions,
 
 Readers should ignore unknown JSON keys. New optional, informational keys may appear without changing `format_version`. New checks that can change an exit decision require a new explicit CLI switch and corresponding action opt-in, or a new major release. The meaning of existing check switches, including `--changes`, does not expand silently. Breaking JSON or fingerprint changes require a new `format_version` as well as a major release. Text and diagnostic wording are for people and may change. Internal Python functions are not a public interface.
 
-Python 3.11 through 3.15 are tested and supported in 1.0.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
+Python 3.11 through 3.15 are tested and supported in 1.1.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
 
 ### Before freezing 1.0.0
 

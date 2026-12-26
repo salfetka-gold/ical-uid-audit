@@ -12,7 +12,7 @@ In your publishing job on Linux or macOS, check out the full Git history and run
     fetch-depth: 0
     persist-credentials: false
 # Generate your feed here.
-- uses: salfetka-gold/ical-uid-audit@v1.0.0
+- uses: salfetka-gold/ical-uid-audit@v1.1.0
   with:
     files: dist/calendar.ics
     changes: 'true'
@@ -32,4 +32,4 @@ Version 1 is the newest. Review the change; if it is intentional, [accept its fi
 - [CI contract: exit codes, JSON, fingerprints, action inputs and compatibility](docs/contract.md)
 - [Defects found in public feeds](docs/public-feeds.md)
 
-[MIT license](LICENSE). To contribute a regression case, use a minimal synthetic calendar. Run `python -m unittest discover -s tests -v`.
+[MIT license](LICENSE). To contribute a regression case, use a minimal synthetic calendar. From the checkout, run `python -m pip install .` in a virtual environment, then `python -m unittest discover -s tests -v`.

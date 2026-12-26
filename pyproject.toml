@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ical-uid-audit"
-version = "1.0.0"
+version = "1.1.0"
 description = "Audit iCalendar event identities, release changes and overlapping all-day events."
 readme = "README.md"
 requires-python = ">=3.11"
