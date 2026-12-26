@@ -4,10 +4,10 @@ Keep the generated `.ics` file in Git. Give the audit job `contents: read` permi
 
 ## Run the same check locally
 
-Install the `1.0.0` wheel in a virtual environment with a supported [Python version](contract.md#compatibility-policy). Get the wheel from the [release page](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.0.0) and compare its SHA-256 with the published digest before installing. Dependencies are resolved at install time.
+Install the `1.0.0` wheel from the [release page](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.0.0) in a virtual environment with a supported [Python version](contract.md#compatibility-policy). The command below makes pip verify the wheel against the SHA-256 in the URL. Dependencies are resolved at install time.
 
 ```sh
-python -m pip install ./ical_uid_audit-1.0.0-py3-none-any.whl
+python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.0.0/ical_uid_audit-1.0.0-py3-none-any.whl#sha256=7531036d865050f014e7d44f9e0581ee2f48abbcb58236f313d473cbfb738813'
 ical-uid-audit history --changes --revisions 2 --allow-first -- dist/calendar.ics
 ```
 
