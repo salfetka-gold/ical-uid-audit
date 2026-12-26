@@ -27,6 +27,7 @@ missing | versions 2 -> 1 | count 1 | e2d5f43acdd21ea712df
 Version 1 is the newest. Review the change; if it is intentional, [accept its fingerprint](docs/contract.md#accept-file). Exit 0 means the check passed; exit 2 means it could not complete or reach a conclusion. If the newest calendar contains no events, the step exits 2 without a `missing` finding, even if the previous version had upcoming events. Reports omit event titles and raw calendar details.
 
 - [Run locally or check multiple feeds](docs/check-before-publishing.md)
+- [Check a feed published without Git history](docs/check-before-publishing.md#when-the-feed-is-not-in-git)
 - [What each check does and when it can miss a change](docs/checks.md)
 - [How often the check flagged public feed releases](docs/signal-quality.md)
 - [CI contract: exit codes, JSON, fingerprints, action inputs and compatibility](docs/contract.md)

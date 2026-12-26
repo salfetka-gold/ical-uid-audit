@@ -9,6 +9,7 @@ input_error() {
 files=${AUDIT_FILES-}
 revisions=${AUDIT_REVISIONS-2}
 ref=${AUDIT_REF-}
+previous_file=${AUDIT_PREVIOUS_FILE-}
 fail_on_findings=${AUDIT_FAIL_ON_FINDINGS-true}
 changes=${AUDIT_CHANGES-false}
 accept=${AUDIT_ACCEPT-}
@@ -30,6 +31,23 @@ case /$accept/ in
 esac
 [[ $files =~ [^[:space:]] ]] || input_error 'files must contain at least one feed path'
 [[ $revisions =~ ^[0-9]+$ ]] || input_error 'revisions must be an integer of at least 2'
+if [[ -n $previous_file ]]; then
+    case $previous_file in
+        /*|*$'\n'*|*$'\r'*) input_error 'previous-file must be one path relative to the checkout' ;;
+    esac
+    case /$previous_file/ in
+        */../*) input_error 'previous-file must be one path relative to the checkout' ;;
+    esac
+    [[ $previous_file =~ [^[:space:]] ]] || input_error 'previous-file must be one path relative to the checkout'
+    [[ $changes == true ]] || input_error 'previous-file requires changes: true'
+    [[ -z $ref && $revisions == 2 ]] || input_error 'previous-file cannot be combined with ref or custom revisions'
+    has_feed=0
+    while IFS= read -r file; do
+        [[ $file =~ [^[:space:]] ]] || continue
+        [[ $has_feed == 0 ]] || input_error 'previous-file requires exactly one feed'
+        has_feed=1
+    done <<< "$files"
+fi
 
 # Internal test hook: run an existing executable instead of installing the project.
 audit=${ICAL_UID_AUDIT_TEST_EXECUTABLE-}
@@ -53,9 +71,13 @@ while IFS= read -r file; do
     [[ $file =~ [^[:space:]] ]] || continue
     feed=$((feed + 1))
 
-    set -- history --allow-first "--revisions=$revisions"
-    if [[ -n $ref ]]; then
-        set -- "$@" "--ref=$ref"
+    if [[ -n $previous_file ]]; then
+        set -- stable
+    else
+        set -- history --allow-first "--revisions=$revisions"
+        if [[ -n $ref ]]; then
+            set -- "$@" "--ref=$ref"
+        fi
     fi
     if [[ $changes == true ]]; then
         set -- "$@" --changes
@@ -63,8 +85,12 @@ while IFS= read -r file; do
     if [[ -n $accept ]]; then
         set -- "$@" "--accept=$accept"
     fi
+    set -- "$@" --
+    if [[ -n $previous_file ]]; then
+        set -- "$@" "$previous_file"
+    fi
     status=0
-    report=$("$audit" "$@" -- "$file" </dev/null 2>&1) || status=$?
+    report=$("$audit" "$@" "$file" </dev/null 2>&1) || status=$?
     printf 'feed %s\n%s\n' "$feed" "$report"
     if [[ -n ${GITHUB_STEP_SUMMARY-} ]]; then
         printf '### feed %s\n\n```text\n%s\n```\n\n' "$feed" "$report" >> "$GITHUB_STEP_SUMMARY"

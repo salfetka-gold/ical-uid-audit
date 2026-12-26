@@ -45,6 +45,7 @@ class ActionTest(unittest.TestCase):
             "AUDIT_FILES": self.feed,
             "AUDIT_REVISIONS": "2",
             "AUDIT_REF": "",
+            "AUDIT_PREVIOUS_FILE": "",
             "AUDIT_FAIL_ON_FINDINGS": "true",
             "AUDIT_CHANGES": "false",
             "AUDIT_ACCEPT": "",
@@ -191,6 +192,50 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("no earlier version to compare", self.summary.read_text())
 
+    def test_previous_file_compares_untracked_snapshots_and_accepts(self):
+        previous = "--private baseline.ics"
+        (self.repo / previous).write_bytes(calendar(LUNCH, ("removed", "Removed", "20990102")))
+        (self.repo / self.feed).write_bytes(calendar(LUNCH))
+        inputs = dict(AUDIT_PREVIOUS_FILE=previous, AUDIT_CHANGES="true")
+        result = self.run_script(**inputs)
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        self.assertNotIn(previous, result.stdout + self.summary.read_text())
+        line = next(row for row in result.stdout.splitlines() if row.startswith("missing |"))
+        self.assertIn("inputs OLD -> NEW", line)
+        accept = "--private accept.txt"
+        (self.repo / accept).write_text(line.rsplit(" | ", 1)[1] + "\n")
+        self.assertEqual(self.run_script(**inputs, AUDIT_ACCEPT=accept).returncode, 0)
+        self.assertEqual(self.run_script(**inputs, AUDIT_FAIL_ON_FINDINGS="false").returncode, 0)
+
+    def test_previous_file_missing_is_an_error_even_in_warning_mode(self):
+        (self.repo / self.feed).write_bytes(calendar(LUNCH))
+        result = self.run_script(
+            AUDIT_PREVIOUS_FILE="private baseline.ics",
+            AUDIT_CHANGES="true",
+            AUDIT_FAIL_ON_FINDINGS="false",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("input 1 cannot be read", self.summary.read_text())
+        self.assertNotIn("private baseline.ics", result.stdout + result.stderr)
+
+    def test_rejects_invalid_previous_file_inputs(self):
+        for overrides, message in (
+            ({"AUDIT_PREVIOUS_FILE": "/private"}, "one path relative to the checkout"),
+            ({"AUDIT_PREVIOUS_FILE": "a/../private"}, "one path relative to the checkout"),
+            ({"AUDIT_PREVIOUS_FILE": "one\ntwo"}, "one path relative to the checkout"),
+            ({"AUDIT_PREVIOUS_FILE": " \t"}, "one path relative to the checkout"),
+            ({"AUDIT_CHANGES": "false"}, "requires changes: true"),
+            ({"AUDIT_FILES": "new.ics\nother.ics"}, "requires exactly one feed"),
+            ({"AUDIT_REF": "main"}, "cannot be combined with ref or custom revisions"),
+            ({"AUDIT_REVISIONS": "3"}, "cannot be combined with ref or custom revisions"),
+        ):
+            with self.subTest(overrides=overrides):
+                inputs = {"AUDIT_CHANGES": "true", "AUDIT_PREVIOUS_FILE": "old.ics", **overrides}
+                result = self.run_script(**inputs)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.summary.exists())
+
     def test_default_action_keeps_library_warnings_out_of_log_and_summary(self):
         tzid = "/private/clinic/Europe/Berlin"
         (self.repo / self.feed).write_bytes(
@@ -229,13 +274,14 @@ class ActionTest(unittest.TestCase):
                 "files": "required: true",
                 "revisions": "default: '2'",
                 "ref": "default: ''",
+                "previous-file": "default: ''",
                 "fail-on-findings": "default: 'true'",
                 "changes": "default: 'false'",
                 "accept": "default: ''",
                 "python": "default: python3",
             },
         )
-        for key in ("REVISIONS", "REF", "FAIL_ON_FINDINGS", "CHANGES", "ACCEPT", "PYTHON"):
+        for key in ("REVISIONS", "REF", "PREVIOUS_FILE", "FAIL_ON_FINDINGS", "CHANGES", "ACCEPT", "PYTHON"):
             self.env.pop(f"AUDIT_{key}")
         self.commit(LUNCH)
         bad = (

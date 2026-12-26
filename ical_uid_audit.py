@@ -682,7 +682,7 @@ def audit_history(
     """Compare consecutive usable versions of a feed stored in Git."""
     if revisions < 2:
         raise InputError("--revisions must be at least 2")
-    entries = _accept_entries(accept) if accept is not None else []
+    entries = _accept_entries(accept) if accept is not None else ([] if changes else None)
     labels, feeds, skipped = [], [], 0
     times = []
     for label, data, stamp in _versions(path, ref, timestamps=changes):
@@ -701,7 +701,7 @@ def audit_history(
             times.append(
                 datetime.fromtimestamp(stamp, UTC)
                 if stamp is not None
-                else (now or datetime.now(UTC)).astimezone(UTC)
+                else (now or _utc_now()).astimezone(UTC)
             )
         if len(feeds) == revisions:
             break
@@ -715,6 +715,20 @@ def audit_history(
                 "a shallow clone hides earlier versions of input 1, fetch the full history first"
             )
 
+    pairs = (
+        (newer + 1, newer, times[newer - 1] if changes else None)
+        for newer in range(1, len(feeds))
+    )
+    return {
+        "mode": "history",
+        "revisions": labels,
+        "skipped_versions": skipped,
+        **_audit_snapshots(feeds, pairs, changes, entries),
+    }
+
+
+def _audit_snapshots(feeds, pairs, changes, entries):
+    """Audit parsed feeds and (older, newer, cutoff) triples with one-based indices."""
     issues = []
     for index, events in enumerate(feeds, 1):
         for issue in audit("unique", [events])["issues"]:
@@ -731,14 +745,16 @@ def audit_history(
                     if getattr(event, attribute)
                 )
     comparisons = []
-    for newer in range(1, len(feeds)):
-        result = audit("stable", [feeds[newer], feeds[newer - 1]], uid_counts=True)
+    for older, newer, cutoff in pairs:
+        old, new = feeds[older - 1], feeds[newer - 1]
+        inputs = [older, newer]
+        result = audit("stable", [old, new], uid_counts=True)
         rekeyed = [issue["refs"] for issue in result["issues"] if issue["kind"] == "rekeyed"]
-        for (_, old), (_, new) in rekeyed:
-            issues.append({"kind": "rekeyed", "refs": [[newer + 1, old], [newer, new]]})
+        for (_, a), (_, b) in rekeyed:
+            issues.append({"kind": "rekeyed", "refs": [[older, a], [newer, b]]})
         comparisons.append(
             {
-                "inputs": [newer + 1, newer],
+                "inputs": inputs,
                 "compared": result["compared"],
                 "rekeyed": len(rekeyed),
                 "ambiguous_groups": result["ambiguous_groups"],
@@ -747,16 +763,11 @@ def audit_history(
             }
         )
         if changes:
-            counts, findings = _release_changes(
-                feeds[newer], feeds[newer - 1], [newer + 1, newer], rekeyed, times[newer - 1]
-            )
+            counts, findings = _release_changes(old, new, inputs, rekeyed, cutoff)
             comparisons[-1]["changes"] = counts
             issues.extend(findings)
     report = {
-        "mode": "history",
-        "revisions": labels,
         "events": [len(events) for events in feeds],
-        "skipped_versions": skipped,
         "comparisons": comparisons,
         "issues": issues,
     }
@@ -767,11 +778,76 @@ def audit_history(
         report["iana_timezones_without_definition"] = [
             sum(event.iana_timezone_without_definition for event in events) for events in feeds
         ]
-    if changes or accept is not None:
+    if entries is not None:
         report["issues"], report["unmatched_accept_entries"] = _group_findings(
             issues, feeds, entries
         )
     return report
+
+
+def _utc_now():
+    return datetime.now(UTC)
+
+
+def _parse_release_snapshot(data):
+    events = parse(data, changes=True)
+    if not events:
+        raise InputError("contains no VEVENTs")
+    return events
+
+
+def _audit_files(paths, *, uid_counts, accept):
+    if len(paths) != 2:
+        raise InputError("use stable with exactly two feeds")
+    cutoff = _utc_now()
+    entries = _accept_entries(accept) if accept is not None else []
+    feeds = [_read_input(path, i, _parse_release_snapshot) for i, path in enumerate(paths, 1)]
+    report = _audit_snapshots(feeds, [(1, 2, cutoff)], True, entries)
+    (pair,) = report.pop("comparisons")
+    keys = ["compared", "ambiguous_groups", "excluded_events", "changes"]
+    if uid_counts:
+        keys.append("uid_counts")
+    return {"mode": "stable", **report, **{key: pair[key] for key in keys}}
+
+
+def _has_comparison_evidence(pair, issues, inputs):
+    counts = pair.get("changes", {})
+    return (
+        pair["compared"]
+        or counts.get("shift_eligible")
+        or counts.get("value_type_changes")
+        or any(item["inputs"] == inputs for item in issues)
+    )
+
+
+def _render_changes(counts):
+    return (
+        f"upcoming {counts['upcoming']} | missing candidates {counts['missing']}"
+        f" | shift eligible {counts['shift_eligible']}"
+        f" | value type changes {counts['value_type_changes']}"
+        f" | recurrences not judged {counts['recurrences_not_judged']}"
+    )
+
+
+def _render_groups(report, scope, labels):
+    for item in report["issues"]:
+        inputs = " -> ".join(labels[i - 1] for i in item["inputs"])
+        prefix = item["fingerprint"][:FINGERPRINT_LENGTH]
+        row = f"{item['kind']} | {scope} {inputs} | count {item['count']} | {prefix}"
+        if "offsets" in item:
+            row += " | " + ", ".join(
+                f"{offset['offset']:+d} {offset['unit']} ({offset['count']})"
+                for offset in item["offsets"]
+            )
+        if "possible_replacements" in item:
+            row += f" | possible replacements {item['possible_replacements']}"
+        if "uid_reuse" in item:
+            row += f" | UID reuse {item['uid_reuse']}"
+        if item["accepted"]:
+            row += " | accepted"
+        yield row
+    if report["unmatched_accept_entries"]:
+        yield f"unmatched accept entries {report['unmatched_accept_entries']}"
 
 
 def _render_history(report: dict) -> str:
@@ -798,12 +874,7 @@ def _render_history(report: dict) -> str:
                 f" | ambiguous {result['ambiguous_groups']}"
             )
             if counts := result.get("changes"):
-                row += (
-                    f" | upcoming {counts['upcoming']} | missing candidates {counts['missing']}"
-                    f" | shift eligible {counts['shift_eligible']}"
-                    f" | value type changes {counts['value_type_changes']}"
-                    f" | recurrences not judged {counts['recurrences_not_judged']}"
-                )
+                row += " | " + _render_changes(counts)
         rows.append(row)
     if report["comparisons"]:
         rows.append("each version is compared with the one below it")
@@ -812,24 +883,7 @@ def _render_history(report: dict) -> str:
     if report["skipped_versions"]:
         rows.append(f"skipped versions {report['skipped_versions']} (empty or unreadable)")
     if "unmatched_accept_entries" in report:
-        for item in report["issues"]:
-            versions = " -> ".join(map(str, item["inputs"]))
-            prefix = item["fingerprint"][:FINGERPRINT_LENGTH]
-            row = f"{item['kind']} | versions {versions} | count {item['count']} | {prefix}"
-            if "offsets" in item:
-                row += " | " + ", ".join(
-                    f"{offset['offset']:+d} {offset['unit']} ({offset['count']})"
-                    for offset in item["offsets"]
-                )
-            if "possible_replacements" in item:
-                row += f" | possible replacements {item['possible_replacements']}"
-            if "uid_reuse" in item:
-                row += f" | UID reuse {item['uid_reuse']}"
-            if item["accepted"]:
-                row += " | accepted"
-            rows.append(row)
-        if report["unmatched_accept_entries"]:
-            rows.append(f"unmatched accept entries {report['unmatched_accept_entries']}")
+        rows.extend(_render_groups(report, "versions", list(map(str, range(1, len(versions) + 1)))))
     return "\n".join(rows)
 
 
@@ -856,10 +910,23 @@ def render(report: dict) -> str:
             f"{reason} {count}" for reason, count in report["excluded_events"].items()
         )
         rows.append(f"eligible events {report['eligible_events']} | excluded: {excluded}")
-    for item in report["issues"]:
-        rows.append(
-            item["kind"] + "  " + ", ".join(f"input {i} event {n}" for i, n in item["refs"])
-        )
+    if "changes" in report:
+        findings = sum(item["count"] for item in report["issues"] if not item["accepted"])
+        rows[0] = f"stable | OLD -> NEW events {report['events']} | findings {findings}"
+        rows.append(_render_changes(report["changes"]))
+        for index, label in enumerate(("OLD", "NEW")):
+            unresolved = report["unresolved_start_timezones"][index]
+            iana = report["iana_timezones_without_definition"][index]
+            rows.append(
+                f"{label} | unresolved start time zones {unresolved}"
+                f" | IANA zones without definitions (events) {iana}"
+            )
+        rows.extend(_render_groups(report, "inputs", ("OLD", "NEW")))
+    else:
+        for item in report["issues"]:
+            rows.append(
+                item["kind"] + "  " + ", ".join(f"input {i} event {n}" for i, n in item["refs"])
+            )
     return "\n".join(rows)
 
 
@@ -906,14 +973,15 @@ def main(argv=None) -> int:
         "--accept", type=Path, metavar="FILE", help="accept listed history findings"
     )
     args = parser.parse_args(argv)
+    compare_files = args.mode == "stable" and args.changes
     try:
         if args.mode != "history":
             for option, used in (
                 ("--revisions", args.revisions is not None),
                 ("--ref", args.ref is not None),
                 ("--allow-first", args.allow_first),
-                ("--changes", args.changes),
-                ("--accept", args.accept is not None),
+                ("--changes", args.changes and not compare_files),
+                ("--accept", args.accept is not None and not compare_files),
             ):
                 if used:
                     raise InputError(f"{option} is only available with history")
@@ -932,6 +1000,8 @@ def main(argv=None) -> int:
             if len(args.files) != 1:
                 raise InputError("use overlaps with exactly one feed")
             report = _read_input(args.files[0], 1, audit_overlaps)
+        elif compare_files:
+            report = _audit_files(args.files, uid_counts=args.uid_counts, accept=args.accept)
         else:
             feeds = [_read_input(path, i, parse) for i, path in enumerate(args.files, 1)]
             report = audit(args.mode, feeds, uid_counts=args.uid_counts)
@@ -947,14 +1017,9 @@ def main(argv=None) -> int:
         if not report["comparisons"]:
             return 0 if args.allow_first else 2
         latest = report["comparisons"][0]
-        counts = latest.get("changes", {})
-        checked = (
-            latest["compared"]
-            or counts.get("shift_eligible")
-            or counts.get("value_type_changes")
-            or any(item["inputs"] == latest["inputs"] for item in report["issues"])
-        )
-        return 0 if checked else 2
+        return 0 if _has_comparison_evidence(latest, report["issues"], latest["inputs"]) else 2
+    if compare_files and not findings:
+        return 0 if _has_comparison_evidence(report, report["issues"], [1, 2]) else 2
     if args.mode == "stable" and not report["compared"] and not report["issues"]:
         return 2
     if (
