@@ -46,9 +46,9 @@ The finding still appears, marked `accepted`, and the check exits 0.
 
 ## When the feed is not in Git
 
-Download the previously published copy to a separate local path, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. Use a build of the audit that includes this mode (the 1.1.0 wheel above does not). The audit reads only local files. Both snapshots must be readable calendars with at least one event. The cutoff is the audit's current UTC time, not the result of inspecting file metadata or the published server's headers.
+Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
 
-Here is a Pages workflow. Set the repository variable `CALENDAR_URL` to the already-published feed URL and `ICAL_UID_AUDIT_REF` to a full commit SHA that includes this feature. Enable GitHub Actions as the Pages source and replace `./build-calendar.sh` with your generator (it must write `site/calendar.ics`). Store the downloaded file outside `site` so it is never uploaded.
+For Pages, enable GitHub Actions as the source, set `CALENDAR_URL` to the published feed URL, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
 
 ```yaml
 name: Publish calendar
@@ -74,12 +74,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: salfetka-gold/ical-uid-audit
-          ref: ${{ vars.ICAL_UID_AUDIT_REF }}
-          path: .uid-audit-tool
-          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -97,7 +91,7 @@ jobs:
           mv .uid-audit/old.ics.download .uid-audit/old.ics
       - name: Compare candidate with published feed
         if: ${{ !inputs.first_publication }}
-        uses: ./.uid-audit-tool
+        uses: salfetka-gold/ical-uid-audit@v1.2.0
         with:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics
@@ -107,7 +101,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/first-audit"
-          "$RUNNER_TEMP/first-audit/bin/python" -m pip install ./.uid-audit-tool
+          "$RUNNER_TEMP/first-audit/bin/python" -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.1.0/ical_uid_audit-1.1.0-py3-none-any.whl#sha256=6256e82913234e070ecc232d75edd7a18930f30272af8bac3d4174b4edb57096'
           "$RUNNER_TEMP/first-audit/bin/ical-uid-audit" unique -- site/calendar.ics
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -126,6 +120,6 @@ jobs:
         id: deployment
 ```
 
-For a genuine first publication, dispatch the workflow manually with `first_publication` checked: `unique` validates the input and checks for duplicate identities, but does not run the release checks. On later runs, an HTTP error (including 404) stops the job rather than allowing publication without comparison. A successful download containing an error page or a calendar without events fails the audit instead. No check can tell whether a valid downloaded calendar came from the intended URL or represents the latest release; keep the URL and publish workflow in sync.
+For the first publication, dispatch manually with `first_publication` checked to run `unique` only. The first run after publishing needs a feed that already exists at `CALENDAR_URL`. An HTTP error, an invalid calendar or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
 
-For a release with many assets, pair each candidate with the matching published asset and repeat the step per feed, use a matrix, or loop over explicit pairs with the CLI; there is no directory or URL input. To allow an intentional change, review the `OLD -> NEW` finding and add its fingerprint to an accept file using the same [rules](contract.md#accept-file) as for Git history.
+Repeat the check for each feed. To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history.

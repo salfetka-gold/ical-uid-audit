@@ -6,7 +6,7 @@ The CLI modes, options and defaults, action inputs and defaults, exit decisions,
 
 Readers should ignore unknown JSON keys. New optional, informational keys may appear without changing `format_version`. New checks that can change an exit decision require a new explicit CLI switch and corresponding action opt-in, or a new major release. The meaning of existing check switches, including `--changes`, does not expand silently. Breaking JSON or fingerprint changes require a new `format_version` as well as a major release. Text and diagnostic wording are for people and may change. Internal Python functions are not a public interface.
 
-Python 3.11 through 3.15 are tested and supported in 1.1.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
+Python 3.11 through 3.15 are tested and supported in 1.2.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
 
 ### Before freezing 1.0.0
 
@@ -24,7 +24,7 @@ Input, option or parsing errors exit 2 in every mode and do not emit a report. V
 | `unique` | No duplicates | At least one duplicate | Empty or invalid feed, wrong input count |
 | `disjoint` | No duplicates or shared UIDs | Duplicate or shared UID | Any empty or invalid feed, fewer than two inputs |
 | `stable` | At least one unique match, no findings | Duplicate or rekey | No unique matches and no findings, or invalid inputs. Without `--uid-counts`, an empty feed is invalid and an inconclusive comparison emits no report. With it, inconclusive comparisons and empty feeds can emit a report. |
-| `stable --changes OLD NEW` | Conclusive pair, no unaccepted findings | Any unaccepted finding | Either input is unavailable, invalid or has no VEVENTs (no report), or an inconclusive pair with no unaccepted findings (report emitted). |
+| `stable --changes OLD NEW` | Conclusive pair, no unaccepted findings | Any unaccepted finding | Either input is unavailable, invalid, has no VEVENTs or does not end with an `END:VCALENDAR` content line (no report), or an inconclusive pair with no unaccepted findings (report emitted). |
 | `overlaps` | At least two eligible events, no invalid events or findings | At least one overlapping pair, even if some events are invalid | No findings and fewer than two eligible events or at least one invalid event (report emitted); or invalid input |
 | `history` | No unaccepted findings and newest pair is conclusive, or one usable version with `--allow-first` | Unaccepted finding in any audited version or pair | Invalid newest version, unavailable history, only one usable version in a shallow clone, or otherwise inconclusive with no unaccepted findings. A completed but inconclusive audit emits a report. |
 
