@@ -14,6 +14,8 @@ An identity is the parsed UID and optional RECURRENCE-ID, including the latter's
 
 `stable` and `history` match each candidate key only if it occurs exactly once on each side. The key uses the parsed summary, start, end, duration, location, recurrence identifier, recurrence rules, recurrence dates, exclusions and status, including parameters. DTSTAMP does not count. Changed details can prevent a match; unchanged details can also describe different events. Check the match count before interpreting a pass. `--uid-counts` compares sets of UIDs, not identities or entries. No matching step expands recurrences.
 
+In grouped `history` output (`--changes` or `--accept`), “UID reuse” counts rekeyed pairs whose old UID still occurs in the newer version or whose new UID already occurred in the older one. The hint does not prove a false match or change the result.
+
 `overlaps` compares exact parsed SUMMARY text for non-cancelled all-day events. DTEND is exclusive. DURATION, if used instead of DTEND, must be a positive number of whole days. With neither, the event lasts one day. Intersecting all-day events can be legitimate. The check reports pairs for review, not which entry to keep.
 
 ## Release checks

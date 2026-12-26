@@ -59,6 +59,8 @@ The following tables list guaranteed keys, except where marked conditional. Arra
 
 A `missing` group may include `possible_replacements` (int, omitted if zero): the number of members with one counterpart by `SUMMARY` and `DTSTART`, with the key unique among all entries on both sides, where the counterpart is not cancelled and its UID is absent from the older version. This hint does not affect `count`, `refs`, the fingerprint, acceptance or the exit decision.
 
+A `rekeyed` group may include `uid_reuse` (int, omitted if zero): the number of pairs whose old UID occurs anywhere in the newer version or whose new UID occurs anywhere in the older version, counted once per pair. This hint does not prove a false match or affect `count`, `refs`, the fingerprint, acceptance or the exit decision.
+
 ## Fingerprints
 
 A group fingerprint is lowercase SHA-256 hex over the ASCII JSON encoding of `[kind, sorted_members]`, with non-ASCII characters escaped, separators `,` and `:` and no extra whitespace or newline. Sort members lexicographically by their components before serializing, comparing strings by Unicode code point and offsets numerically within their unit. Preserve duplicates. An encoded identity is `[uid, recurrence]`: `uid` is parsed UID text and `recurrence` is empty without RECURRENCE-ID, or contains one pair `[parameter_hex, value_hex]`. These lowercase hex strings encode the parser's serialized RECURRENCE-ID parameters and value, separately.

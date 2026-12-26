@@ -414,6 +414,59 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([i["kind"] for i in report["issues"]], ["rekeyed"])
         self.assertEqual(report["comparisons"][0]["changes"]["missing"], 0)
 
+    def test_rekeyed_uid_reuse_is_informational(self):
+        digest = "50dd4d299cb56bd4da3acf23c447b20012a9a7ae1463e2a4c71a38302e0819e7"
+        original = {
+            "kind": "rekeyed", "inputs": [2, 1], "count": 1, "refs": [[2, 1], [1, 1]],
+            "fingerprint": digest, "accepted": False,
+        }
+        accept = self.root / "accept.txt"
+        accept.write_text(digest[:20] + "\n")
+        previous = event(
+            "new", "Past", start=";VALUE=DATE:20260831",
+            extra="RECURRENCE-ID;VALUE=DATE:20260831\n",
+        ).replace("SUMMARY:Past\n", "")
+        retained = event(
+            "old", "Cancelled", start=";VALUE=DATE:20260831", extra="STATUS:CANCELLED\n",
+        )
+        for case, before, after, hint in (
+            ("old UID kept", (), (retained,), {"uid_reuse": 1}),
+            ("new UID used before", (previous,), (), {"uid_reuse": 1}),
+            ("both", (previous,), (retained,), {"uid_reuse": 1}),
+            ("neither", (), (), {}),
+        ):
+            with self.subTest(case=case):
+                self.release(event("old", "Meeting"), *before)
+                self.release(event("new", "Meeting"), *after)
+                flags = ("--changes", "--revisions=2")
+                code, report = self.report(*flags)
+                self.assertEqual(code, 1)
+                self.assertEqual(report["issues"], [original | hint])
+                self.assertEqual(report["comparisons"][0]["changes"]["missing"], 0)
+                code, out, err = self.run_cli(*flags)
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(" | UID reuse 1" in out, bool(hint))
+
+        self.release(event("old", "Meeting"), previous)
+        self.release(event("new", "Meeting"), retained)
+        for flags in ((), ("--changes",)):
+            code, report = self.report("--revisions=2", "--accept", str(accept), *flags)
+            self.assertEqual(code, 0)
+            self.assertEqual(report["unmatched_accept_entries"], 0)
+            self.assertEqual(report["issues"], [original | {"uid_reuse": 1, "accepted": True}])
+        code, report = self.report("--revisions=2")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["issues"], [{"kind": "rekeyed", "refs": [[2, 1], [1, 1]]}])
+
+    def test_rekeyed_uid_reuse_counts_each_pair_in_a_cycle_once(self):
+        self.release(event("a", "First"), event("b", "Second"), event("c", "Third"))
+        self.release(event("b", "First"), event("a", "Second"), event("d", "Third"))
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        (issue,) = report["issues"]
+        self.assertEqual((issue["kind"], issue["count"], issue.get("uid_reuse")), ("rekeyed", 3, 2))
+        self.assertEqual(issue["refs"], [[2, 1], [1, 1], [2, 2], [1, 2], [2, 3], [1, 3]])
+
     def test_missing_possible_replacement_is_informational(self):
         self.release(event("old", "Meeting"))
         self.release(event("new", "Unrelated", extra="LOCATION:Room\n"))

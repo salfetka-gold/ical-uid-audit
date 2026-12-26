@@ -584,6 +584,15 @@ def _fingerprint(kind, affected):
     ).hexdigest()
 
 
+def _uid_reuse(old, new, group):
+    old_uids = {event.uid for event in old}
+    new_uids = {event.uid for event in new}
+    return sum(
+        old[old_number - 1].uid in new_uids or new[new_number - 1].uid in old_uids
+        for (_, old_number), (_, new_number) in (issue["refs"] for issue in group)
+    )
+
+
 def _possible_replacements(old, new, refs):
     # The first two signature fields are SUMMARY and DTSTART, with parameters.
     old_keys = Counter(event.signature[:2] for event in old if event.signature is not None)
@@ -638,6 +647,10 @@ def _group_findings(issues, feeds, entries):
                 {"unit": unit, "offset": amount, "count": count}
                 for (unit, amount), count in sorted(offsets.items())
             ]
+        elif kind == "rekeyed":
+            old, new = (feeds[i - 1] for i in inputs)
+            if reused := _uid_reuse(old, new, group):
+                item["uid_reuse"] = reused
         elif kind == "missing":
             old, new = (feeds[i - 1] for i in inputs)
             if replacements := _possible_replacements(old, new, refs):
@@ -810,6 +823,8 @@ def _render_history(report: dict) -> str:
                 )
             if "possible_replacements" in item:
                 row += f" | possible replacements {item['possible_replacements']}"
+            if "uid_reuse" in item:
+                row += f" | UID reuse {item['uid_reuse']}"
             if item["accepted"]:
                 row += " | accepted"
             rows.append(row)
