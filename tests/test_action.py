@@ -44,6 +44,8 @@ class ActionTest(unittest.TestCase):
             "AUDIT_REVISIONS": "2",
             "AUDIT_REF": "",
             "AUDIT_FAIL_ON_FINDINGS": "true",
+            "AUDIT_CHANGES": "false",
+            "AUDIT_ACCEPT": "",
             "AUDIT_PYTHON": "not-used-by-tests",
         }
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
@@ -138,6 +140,48 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("fail-on-findings must be true or false", result.stderr)
                 self.assertFalse(self.summary.exists())
+
+    def test_changes_and_shared_accept_file(self):
+        second = "second.ics"
+        upcoming = ("private-upcoming", "Private event", "20990102")
+        for path in (self.feed, second):
+            self.commit(LUNCH, upcoming, file=path)
+            (self.repo / path).write_bytes(calendar(LUNCH))
+        files = f"{self.feed}\n{second}"
+        self.assertEqual(self.run_script(AUDIT_FILES=files).returncode, 0)
+        result = self.run_script(AUDIT_FILES=files, AUDIT_CHANGES="true")
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        groups = [row for row in result.stdout.splitlines() if row.startswith("missing |")]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0], groups[1])
+        prefix = groups[0].rsplit(" | ", 1)[1]
+        accept = "--private accept file.txt"
+        (self.repo / accept).write_text(f"{prefix} # planned change\n")
+        result = self.run_script(AUDIT_FILES=files, AUDIT_CHANGES="true", AUDIT_ACCEPT=accept)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.count(" | accepted"), 2)
+        self.assertNotIn(accept, result.stdout)
+
+    def test_rejects_invalid_changes_and_accept_inputs(self):
+        for bad in ("False", "yes", ""):
+            with self.subTest(changes=bad):
+                result = self.run_script(AUDIT_CHANGES=bad)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("changes must be true or false", result.stderr)
+        for bad in ("/private", "../private", "one\n two"):
+            with self.subTest(accept=bad):
+                result = self.run_script(AUDIT_ACCEPT=bad)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("accept must be one path relative to the checkout", result.stderr)
+                self.assertNotIn(bad, result.stderr)
+        self.assertFalse(self.summary.exists())
+        self.commit(LUNCH)
+        result = self.run_script(
+            AUDIT_ACCEPT="private-missing.txt", AUDIT_FAIL_ON_FINDINGS="false"
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("accept file cannot be read", result.stdout)
+        self.assertNotIn("private-missing.txt", result.stdout)
 
     def test_first_version_passes(self):
         self.commit(LUNCH)

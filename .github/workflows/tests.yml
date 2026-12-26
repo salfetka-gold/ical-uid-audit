@@ -74,3 +74,30 @@ jobs:
         with:
           files: action-test-repo/test feed.ics
           fail-on-findings: 'false'
+      - name: Remove the only upcoming event from a second feed
+        shell: bash
+        run: |
+          sed 's/20260102/20990102/' examples/combined.ics > action-test-repo/changes.ics
+          git -C action-test-repo add changes.ics
+          git -C action-test-repo commit -qm 'Publish release-change baseline'
+          cp examples/base.ics action-test-repo/changes.ics
+      - name: Fail on an upcoming event loss
+        id: changes
+        continue-on-error: true
+        uses: ./
+        with:
+          files: action-test-repo/changes.ics
+          changes: 'true'
+      - name: Assert that the release check failed and record acceptance
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.changes.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          printf '%s\n' 'e2d5f43acdd21ea712df # intentional removal' > 'action-test-repo/accept changes.txt'
+      - name: Pass with the same removal accepted
+        uses: ./
+        with:
+          files: action-test-repo/changes.ics
+          changes: 'true'
+          accept: action-test-repo/accept changes.txt

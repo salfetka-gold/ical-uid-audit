@@ -1,5 +1,5 @@
 name: iCalendar UID audit
-description: Check Git versions of iCalendar feeds for duplicate or changed event UIDs.
+description: Check Git versions of iCalendar feeds for UID and release changes.
 inputs:
   files:
     description: Feed paths relative to the checkout, one per line.
@@ -13,6 +13,12 @@ inputs:
   fail-on-findings:
     description: Fail on findings (true) or warn instead (false).
     default: 'true'
+  changes:
+    description: Check for missing events, common start-time shifts and unusable coordinates.
+    default: 'false'
+  accept:
+    description: One accept file path relative to the checkout, shared by all feeds.
+    default: ''
   python:
     description: Python 3.11 or newer executable to use for the private environment.
     default: python3
@@ -26,5 +32,7 @@ runs:
         AUDIT_REVISIONS: ${{ inputs.revisions }}
         AUDIT_REF: ${{ inputs.ref }}
         AUDIT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        AUDIT_CHANGES: ${{ inputs.changes }}
+        AUDIT_ACCEPT: ${{ inputs.accept }}
         AUDIT_PYTHON: ${{ inputs.python }}
       run: bash "$GITHUB_ACTION_PATH/scripts/check-history.sh"

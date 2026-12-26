@@ -10,11 +10,23 @@ files=${AUDIT_FILES-}
 revisions=${AUDIT_REVISIONS-2}
 ref=${AUDIT_REF-}
 fail_on_findings=${AUDIT_FAIL_ON_FINDINGS-true}
+changes=${AUDIT_CHANGES-false}
+accept=${AUDIT_ACCEPT-}
 python=${AUDIT_PYTHON-python3}
 
 case $fail_on_findings in
     true|false) ;;
     *) input_error 'fail-on-findings must be true or false' ;;
+esac
+case $changes in
+    true|false) ;;
+    *) input_error 'changes must be true or false' ;;
+esac
+case $accept in
+    /*|*$'\n'*|*$'\r'*) input_error 'accept must be one path relative to the checkout' ;;
+esac
+case /$accept/ in
+    */../*) input_error 'accept must be one path relative to the checkout' ;;
 esac
 [[ $files =~ [^[:space:]] ]] || input_error 'files must contain at least one feed path'
 [[ $revisions =~ ^[0-9]+$ ]] || input_error 'revisions must be an integer of at least 2'
@@ -44,6 +56,12 @@ while IFS= read -r file; do
     set -- history --allow-first "--revisions=$revisions"
     if [[ -n $ref ]]; then
         set -- "$@" "--ref=$ref"
+    fi
+    if [[ $changes == true ]]; then
+        set -- "$@" --changes
+    fi
+    if [[ -n $accept ]]; then
+        set -- "$@" "--accept=$accept"
     fi
     status=0
     report=$("$audit" "$@" -- "$file" </dev/null 2>&1) || status=$?
