@@ -3,15 +3,20 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
-from collections import defaultdict
+import warnings
+from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
 
 from icalendar import Calendar
+from icalendar.error import GloballyUniqueTZIDGuessed
+from icalendar.timezone import TZP
 
 # Fields used to match two *candidate* versions of an event. Comparing the
 # serialized parameters as well as values preserves TZID and date granularity.
@@ -27,6 +32,11 @@ FIELDS = (
     "EXDATE",
     "STATUS",
 )
+RECURRENCE_FIELDS = ("RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "EXRULE")
+MISSING_MIN, MISSING_PERCENT = 5, 25
+SHIFTED_MIN, SHIFTED_PERCENT = 3, 25
+FINGERPRINT_LENGTH = 20
+UNKNOWN_RECURRENCE = object()
 
 
 class InputError(ValueError):
@@ -39,6 +49,15 @@ class Event:
     uid: str
     recurrence: tuple
     signature: tuple | None
+    start: date | datetime | None = None
+    recurring: bool = False
+    until: date | object | None = None
+    cancelled: bool = False
+    bad_geo: bool = False
+
+    @property
+    def identity(self):
+        return self.uid, self.recurrence
 
 
 @dataclass(frozen=True)
@@ -67,20 +86,99 @@ def _calendar(data: bytes) -> Calendar:
     return calendar
 
 
-def parse(data: bytes) -> list[Event]:
+def _time_type(value):
+    if isinstance(value, datetime):
+        return "zoned" if value.utcoffset() is not None else "floating"
+    return "date" if isinstance(value, date) else None
+
+
+def _start(event, zones, provider):
+    prop = event.get("DTSTART")
+    value = getattr(prop, "dt", None)
+    if isinstance(value, datetime):
+        tzid = prop.params.get("TZID")
+        if tzid:
+            # The parser caches custom TZIDs globally and prefers built-in ones.
+            # For comparisons, use this version's definition instead.
+            zone = zones.get(tzid) or provider.timezone(tzid)
+            if zone is None:
+                return None
+            value = value.replace(tzinfo=zone, fold=0)
+        if value.utcoffset() is not None:
+            value = value.astimezone(UTC)
+    return value if isinstance(value, date) else None
+
+
+def _recurrence_end(event, start):
+    rule = event.get("RRULE")
+    if isinstance(rule, list) or "EXRULE" in event or (rule and "COUNT" in rule):
+        return UNKNOWN_RECURRENCE
+    if rule and "UNTIL" not in rule:
+        return None  # Finite inclusions or exclusions do not bound an RRULE.
+    if "RDATE" in event or (not rule and "EXDATE" in event):
+        return UNKNOWN_RECURRENCE
+    if rule:
+        until = rule["UNTIL"]
+        if len(until) == 1 and _time_type(until[0]) == _time_type(start) is not None:
+            return until[0]
+        return UNKNOWN_RECURRENCE
+    return None
+
+
+def _release_event(event, zones, provider):
+    start = _start(event, zones, provider)
+    geos = event.get("GEO", [])
+    if not isinstance(geos, list):
+        geos = [geos]
+    bad_geo = bool(event.errors) or any(
+        not (
+            -90 <= getattr(geo, "latitude", float("nan")) <= 90
+            and -180 <= getattr(geo, "longitude", float("nan")) <= 180
+        )
+        for geo in geos
+    )
+    return {
+        "start": start,
+        "recurring": any(field in event for field in RECURRENCE_FIELDS),
+        "until": _recurrence_end(event, start),
+        "cancelled": str(event.get("STATUS", "")).upper() == "CANCELLED",
+        "bad_geo": bad_geo,
+    }
+
+
+def parse(data: bytes, *, changes: bool = False) -> list[Event]:
+    if changes:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", GloballyUniqueTZIDGuessed)
+            return _parse(data, changes)
+    return _parse(data, changes)
+
+
+def _parse(data: bytes, changes: bool) -> list[Event]:
     try:
         calendar = _calendar(data)
         parts = calendar.walk()
         events = [part for part in parts if part.name == "VEVENT"]
-        invalid = [(n, event) for n, event in enumerate(events, 1) if event.errors]
+        invalid = [
+            (n, event)
+            for n, event in enumerate(events, 1)
+            if event.errors and not (changes and all(name == "GEO" for name, _ in event.errors))
+        ]
         if invalid:
             n, event = invalid[0]
             error = "GEO parser error" if event.errors[0][0] == "GEO" else "parser error"
             count = len(invalid)
             noun = "event" if count == 1 else "events"
             raise InputError(f"event {n} has a {error} ({count} {noun} with parser errors)")
-        if any(part.errors for part in parts):
+        if any(part.errors for part in parts if not changes or part.name != "VEVENT"):
             raise InputError("expected one readable VCALENDAR without parser errors")
+        if changes:
+            zones = {
+                part.tz_name: part.to_tz(lookup_tzid=False)
+                for part in parts
+                if part.name == "VTIMEZONE" and "TZID" in part
+            }
+            provider = TZP()
         result = []
         for n, event in enumerate(events, 1):
             uid = event.get("UID")
@@ -92,7 +190,8 @@ def parse(data: bytes) -> list[Event]:
             signature = None
             if event.get("DTSTART") is not None and str(event.get("SUMMARY", "")).strip():
                 signature = tuple(_values(event, field) for field in FIELDS)
-            result.append(Event(n, str(uid), recurrence, signature))
+            release = _release_event(event, zones, provider) if changes else {}
+            result.append(Event(n, str(uid), recurrence, signature, **release))
         return result
     except InputError:
         raise
@@ -110,7 +209,7 @@ def _all_day_event(event, n: int) -> AllDayEvent | str:
         return "invalid"
     if str(event.get("STATUS", "")).upper() == "CANCELLED":
         return "cancelled"
-    if any(field in event for field in ("RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "EXRULE")):
+    if any(field in event for field in RECURRENCE_FIELDS):
         return "recurring"
 
     uid = str(event.get("UID", ""))
@@ -195,7 +294,7 @@ def audit(mode: str, feeds: list[list[Event]], *, uid_counts: bool = False) -> d
         seen = {}
         for event in events:
             ref = [index, event.number]
-            key = (event.uid, event.recurrence)
+            key = event.identity
             if key in seen:
                 issues.append({"kind": "duplicate", "refs": [seen[key], ref]})
             else:
@@ -257,7 +356,7 @@ def _git(directory: Path, *args: str) -> subprocess.CompletedProcess:
         raise InputError("Git could not be run for input 1") from None
 
 
-def _versions(path: Path, ref: str | None):
+def _versions(path: Path, ref: str | None, *, timestamps: bool = False):
     """Yield the working copy and committed versions of one file, newest first."""
     directory, name = path.parent, f"./{path.name}"
     if ref is not None and not directory.is_dir():
@@ -292,7 +391,7 @@ def _versions(path: Path, ref: str | None):
     if candidate is not None and (
         tip is None or candidate.replace(b"\r\n", b"\n") != tip.replace(b"\r\n", b"\n")
     ):
-        yield "worktree", candidate
+        yield "worktree", candidate, None
     if commit is None:
         return
 
@@ -302,7 +401,7 @@ def _versions(path: Path, ref: str | None):
         "log",
         "--first-parent",
         "--diff-filter=d",
-        "--format=%H",
+        "--format=%H %ct" if timestamps else "--format=%H",
         commit,
         "--",
         name,
@@ -310,7 +409,8 @@ def _versions(path: Path, ref: str | None):
     if log.returncode:
         raise InputError("the Git history of input 1 cannot be read")
     previous = None
-    for revision in log.stdout.decode("ascii").split():
+    for line in log.stdout.decode("ascii").splitlines():
+        revision, _, stamp = line.partition(" ")
         data = tip if revision == commit else None
         if data is None:
             blob = _git(directory, "cat-file", "blob", f"{revision}:{name}")
@@ -321,17 +421,182 @@ def _versions(path: Path, ref: str | None):
         if content == previous:
             continue
         previous = content
-        yield revision, data
+        yield revision, data, int(stamp) if timestamps else None
 
 
-def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> dict:
+def _at_or_after(value, reference):
+    kind = _time_type(value)
+    if kind == "date":
+        return value >= reference.date()
+    if kind == "floating":
+        return value >= reference.replace(tzinfo=None)
+    return kind == "zoned" and value >= reference
+
+
+def _upcoming(event, reference):
+    if event.until is not None:
+        return _at_or_after(event.until, reference)
+    if event.recurring and not event.recurrence and event.start is not None:
+        return True  # Unbounded master.
+    return _at_or_after(event.start, reference)
+
+
+def _release_changes(old, new, inputs, rekeyed, reference):
+    before = Counter(event.identity for event in old)
+    after = {event.identity: event for event in new}
+    after_counts = Counter(event.identity for event in new)
+    paired = {old[refs[0][1] - 1].identity for refs in rekeyed}
+    upcoming = set()
+    missing, offsets = {}, defaultdict(list)
+    eligible = type_changes = unjudged = 0
+    older, newer = inputs
+    for event in old:
+        if event.cancelled:
+            continue
+        if event.until is UNKNOWN_RECURRENCE:
+            unjudged += 1
+            continue
+        if not _upcoming(event, reference):
+            continue
+        key = event.identity
+        upcoming.add(key)
+        other = after.get(key)
+        if other is None:
+            if key not in paired:
+                missing.setdefault(key, event.number)
+            continue
+        if (
+            event.recurring
+            or other.recurring
+            or other.cancelled
+            or before[key] != 1
+            or after_counts[key] != 1
+        ):
+            continue
+        kind = _time_type(event.start)
+        other_kind = _time_type(other.start)
+        if kind is None or other_kind is None:
+            continue
+        if kind != other_kind:
+            type_changes += 1
+            continue
+        eligible += 1
+        delta = other.start - event.start
+        if delta:
+            unit, amount = (
+                ("days", delta.days)
+                if kind == "date"
+                else ("seconds", int(delta.total_seconds()))
+            )
+            offsets[unit, amount].append([[older, event.number], [newer, other.number]])
+
+    issues = []
+    if missing and (
+        len(missing) == len(upcoming)
+        or (
+            len(missing) >= MISSING_MIN
+            and len(missing) * 100 >= len(upcoming) * MISSING_PERCENT
+        )
+    ):
+        issues.extend(
+            {"kind": "missing", "inputs": inputs, "refs": [[older, number]]}
+            for number in missing.values()
+        )
+    for offset, pairs in sorted(offsets.items()):
+        if len(pairs) >= SHIFTED_MIN and len(pairs) * 100 >= eligible * SHIFTED_PERCENT:
+            issues.extend({"kind": "shifted", "refs": pair, "offset": offset} for pair in pairs)
+    return {
+        "upcoming": len(upcoming),
+        "missing": len(missing),
+        "recurrences_not_judged": unjudged,
+        "shift_eligible": eligible,
+        "value_type_changes": type_changes,
+    }, issues
+
+
+def _accept_entries(path):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        raise InputError("accept file cannot be read") from None
+    entries = []
+    for number, line in enumerate(lines, 1):
+        prefix = line.partition("#")[0].strip()
+        if prefix:
+            if not re.fullmatch(rf"[0-9a-f]{{{FINGERPRINT_LENGTH},64}}", prefix):
+                raise InputError(f"malformed fingerprint on accept file line {number}")
+            entries.append(prefix)
+    return entries
+
+
+def _fingerprint(kind, identities):
+    encoded = [
+        (uid, [(p.hex(), v.hex()) for p, v in recurrence])
+        for uid, recurrence in sorted(identities)
+    ]
+    return sha256(
+        json.dumps([kind, encoded], separators=(",", ":")).encode("ascii")
+    ).hexdigest()
+
+
+def _group_findings(issues, feeds, entries):
+    groups = defaultdict(list)
+    for issue in issues:
+        inputs = issue.get("inputs") or tuple(dict.fromkeys(i for i, _ in issue["refs"]))
+        groups[issue["kind"], tuple(inputs)].append(issue)
+    result = []
+    for (kind, inputs), group in groups.items():
+        identities, refs = [], []
+        for issue in group:
+            refs.extend(issue["refs"])
+            identities.extend({feeds[i - 1][n - 1].identity for i, n in issue["refs"]})
+        item = {
+            "kind": kind,
+            "inputs": list(inputs),
+            "count": len(group),
+            "refs": refs,
+            "fingerprint": _fingerprint(kind, identities),
+            "accepted": False,
+        }
+        if kind == "shifted":
+            offsets = Counter(issue["offset"] for issue in group)
+            item["offsets"] = [
+                {"unit": unit, "offset": amount, "count": count}
+                for (unit, amount), count in sorted(offsets.items())
+            ]
+        result.append(item)
+    fingerprints = {item["fingerprint"] for item in result}
+    accepted = set()
+    unmatched = 0
+    for prefix in entries:
+        matches = {digest for digest in fingerprints if digest.startswith(prefix)}
+        if len(matches) > 1:
+            raise InputError("ambiguous fingerprint prefix in accept file")
+        accepted.update(matches)
+        unmatched += not matches
+    for item in result:
+        item["accepted"] = item["fingerprint"] in accepted
+    return result, unmatched
+
+
+def audit_history(
+    path: Path,
+    revisions: int = 10,
+    ref: str | None = None,
+    *,
+    changes: bool = False,
+    accept: Path | None = None,
+    now: datetime | None = None,
+) -> dict:
     """Compare consecutive usable versions of a feed stored in Git."""
     if revisions < 2:
         raise InputError("--revisions must be at least 2")
+    entries = _accept_entries(accept) if accept is not None else []
     labels, feeds, skipped = [], [], 0
-    for label, data in _versions(path, ref):
+    times = []
+    for label, data, stamp in _versions(path, ref, timestamps=changes):
         try:
-            events = parse(data)
+            events = parse(data, changes=changes)
             if not events:
                 raise InputError("contains no VEVENTs")
         except InputError as exc:
@@ -341,6 +606,12 @@ def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> di
             continue
         labels.append(label)
         feeds.append(events)
+        if changes:
+            times.append(
+                datetime.fromtimestamp(stamp, UTC)
+                if stamp is not None
+                else (now or datetime.now(UTC)).astimezone(UTC)
+            )
         if len(feeds) == revisions:
             break
     if not feeds:
@@ -358,6 +629,12 @@ def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> di
         for issue in audit("unique", [events])["issues"]:
             refs = [[index, number] for _, number in issue["refs"]]
             issues.append({"kind": "duplicate", "refs": refs})
+        if changes:
+            issues.extend(
+                {"kind": "geo", "refs": [[index, event.number]]}
+                for event in events
+                if event.bad_geo
+            )
     comparisons = []
     for newer in range(1, len(feeds)):
         result = audit("stable", [feeds[newer], feeds[newer - 1]], uid_counts=True)
@@ -374,7 +651,13 @@ def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> di
                 "uid_counts": result["uid_counts"],
             }
         )
-    return {
+        if changes:
+            counts, findings = _release_changes(
+                feeds[newer], feeds[newer - 1], [newer + 1, newer], rekeyed, times[newer - 1]
+            )
+            comparisons[-1]["changes"] = counts
+            issues.extend(findings)
+    report = {
         "mode": "history",
         "revisions": labels,
         "events": [len(events) for events in feeds],
@@ -382,15 +665,23 @@ def audit_history(path: Path, revisions: int = 10, ref: str | None = None) -> di
         "comparisons": comparisons,
         "issues": issues,
     }
+    if changes or accept is not None:
+        report["issues"], report["unmatched_accept_entries"] = _group_findings(
+            issues, feeds, entries
+        )
+    return report
 
 
 def _render_history(report: dict) -> str:
     versions = report["revisions"]
-    rows = [f"history | versions {len(versions)} | findings {len(report['issues'])}"]
+    findings = sum(
+        item.get("count", 1) for item in report["issues"] if not item.get("accepted")
+    )
+    rows = [f"history | versions {len(versions)} | findings {findings}"]
     duplicates = dict.fromkeys(range(1, len(versions) + 1), 0)
     for issue in report["issues"]:
         if issue["kind"] == "duplicate":
-            duplicates[issue["refs"][0][0]] += 1
+            duplicates[issue["refs"][0][0]] += issue.get("count", 1)
     for index, (label, events) in enumerate(zip(versions, report["events"], strict=True), 1):
         row = f"{label[:12]:<12}  events {events} | duplicates {duplicates[index]}"
         if index <= len(report["comparisons"]):
@@ -399,6 +690,13 @@ def _render_history(report: dict) -> str:
                 f" | matched {result['compared']} | rekeyed {result['rekeyed']}"
                 f" | ambiguous {result['ambiguous_groups']}"
             )
+            if counts := result.get("changes"):
+                row += (
+                    f" | upcoming {counts['upcoming']} | missing candidates {counts['missing']}"
+                    f" | shift eligible {counts['shift_eligible']}"
+                    f" | value type changes {counts['value_type_changes']}"
+                    f" | recurrences not judged {counts['recurrences_not_judged']}"
+                )
         rows.append(row)
     if report["comparisons"]:
         rows.append("each version is compared with the one below it")
@@ -406,6 +704,21 @@ def _render_history(report: dict) -> str:
         rows.append("no earlier version to compare")
     if report["skipped_versions"]:
         rows.append(f"skipped versions {report['skipped_versions']} (empty or unreadable)")
+    if "unmatched_accept_entries" in report:
+        for item in report["issues"]:
+            versions = " -> ".join(map(str, item["inputs"]))
+            prefix = item["fingerprint"][:FINGERPRINT_LENGTH]
+            row = f"{item['kind']} | versions {versions} | count {item['count']} | {prefix}"
+            if "offsets" in item:
+                row += " | " + ", ".join(
+                    f"{offset['offset']:+d} {offset['unit']} ({offset['count']})"
+                    for offset in item["offsets"]
+                )
+            if item["accepted"]:
+                row += " | accepted"
+            rows.append(row)
+        if report["unmatched_accept_entries"]:
+            rows.append(f"unmatched accept entries {report['unmatched_accept_entries']}")
     return "\n".join(rows)
 
 
@@ -475,6 +788,12 @@ def main(argv=None) -> int:
         action="store_true",
         help="let history pass when there is no earlier version to compare",
     )
+    parser.add_argument(
+        "--changes", action="store_true", help="check release changes in history"
+    )
+    parser.add_argument(
+        "--accept", type=Path, metavar="FILE", help="accept listed history findings"
+    )
     args = parser.parse_args(argv)
     try:
         if args.mode != "history":
@@ -482,6 +801,8 @@ def main(argv=None) -> int:
                 ("--revisions", args.revisions is not None),
                 ("--ref", args.ref is not None),
                 ("--allow-first", args.allow_first),
+                ("--changes", args.changes),
+                ("--accept", args.accept is not None),
             ):
                 if used:
                     raise InputError(f"{option} is only available with history")
@@ -493,7 +814,9 @@ def main(argv=None) -> int:
             if len(args.files) != 1:
                 raise InputError("use history with exactly one feed")
             revisions = 10 if args.revisions is None else args.revisions
-            report = audit_history(args.files[0], revisions, args.ref)
+            report = audit_history(
+                args.files[0], revisions, args.ref, changes=args.changes, accept=args.accept
+            )
         elif args.mode == "overlaps":
             if len(args.files) != 1:
                 raise InputError("use overlaps with exactly one feed")
@@ -505,10 +828,19 @@ def main(argv=None) -> int:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, sort_keys=True) if args.json else render(report))
-    if args.mode == "history" and not report["issues"]:
+    findings = any(not item.get("accepted") for item in report["issues"])
+    if args.mode == "history" and not findings:
         if not report["comparisons"]:
             return 0 if args.allow_first else 2
-        return 0 if report["comparisons"][0]["compared"] else 2
+        latest = report["comparisons"][0]
+        counts = latest.get("changes", {})
+        checked = (
+            latest["compared"]
+            or counts.get("shift_eligible")
+            or counts.get("value_type_changes")
+            or any(item["inputs"] == latest["inputs"] for item in report["issues"])
+        )
+        return 0 if checked else 2
     if args.mode == "stable" and not report["compared"] and not report["issues"]:
         return 2
     if (
@@ -517,7 +849,7 @@ def main(argv=None) -> int:
         and (report["eligible_events"] < 2 or report["excluded_events"]["invalid"])
     ):
         return 2
-    return int(bool(report["issues"]))
+    return int(findings)
 
 
 if __name__ == "__main__":

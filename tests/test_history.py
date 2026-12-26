@@ -5,10 +5,20 @@ import os
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from ical_uid_audit import main
+from test_audit import event, file_bytes
+
+from ical_uid_audit import (
+    MISSING_MIN,
+    MISSING_PERCENT,
+    SHIFTED_MIN,
+    SHIFTED_PERCENT,
+    audit_history,
+    main,
+)
 
 
 def calendar(*events):
@@ -294,13 +304,397 @@ class HistoryTest(unittest.TestCase):
 
     def test_options_belong_to_history(self):
         self.commit(calendar(LUNCH))
-        for option in (["--revisions", "3"], ["--ref", "main"], ["--allow-first"]):
+        for option in (
+            ["--revisions", "3"],
+            ["--ref", "main"],
+            ["--allow-first"],
+            ["--changes"],
+            ["--accept", "private.txt"],
+        ):
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(main(["unique", *option, str(self.feed)]), 2)
             self.assertIn("only available with history", err.getvalue())
         self.assertEqual(self.run_cli("--revisions", "1")[0], 2)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(main(["history", str(self.feed), str(self.feed)]), 2)
+
+    def release(self, *events):
+        # The author date is deliberately too late and differs from the committer date.
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GIT_AUTHOR_DATE": "2030-01-01T00:00:00+00:00",
+                "GIT_COMMITTER_DATE": "2026-09-01T12:00:00+00:00",
+            },
+        ):
+            return self.commit(file_bytes(*events))
+
+    def test_no_opt_in_preserves_05_text_and_json(self):
+        before = self.release(event("private-uid"))
+        self.feed.write_bytes(file_bytes(event("replacement")))
+        self.assertEqual(
+            self.run_cli(),
+            (
+                1,
+                (
+                    "history | versions 2 | findings 1\n"
+                    "worktree      events 1 | duplicates 0 | matched 1 | rekeyed 1 | ambiguous 0\n"
+                    f"{before[:12]}  events 1 | duplicates 0\n"
+                    "each version is compared with the one below it\n"
+                ),
+                "",
+            ),
+        )
+        self.assertEqual(
+            self.report()[1],
+            {
+                "mode": "history",
+                "revisions": ["worktree", before],
+                "events": [1, 1],
+                "skipped_versions": 0,
+                "issues": [{"kind": "rekeyed", "refs": [[2, 1], [1, 1]]}],
+                "comparisons": [
+                    {
+                        "inputs": [2, 1],
+                        "compared": 1,
+                        "rekeyed": 1,
+                        "ambiguous_groups": 0,
+                        "excluded_events": 0,
+                        "uid_counts": {
+                            "before": 1,
+                            "after": 1,
+                            "added": 1,
+                            "removed": 1,
+                            "retained": 0,
+                        },
+                    }
+                ],
+            },
+        )
+
+    def test_missing_all_uses_committer_and_injected_worktree_time(self):
+        future, past = event("gone"), event("keep", start=";VALUE=DATE:20260831")
+        self.release(future, past)
+        self.feed.write_bytes(file_bytes(past))
+        for day, expected in ((1, ["missing"]), (20, [])):
+            report = audit_history(
+                self.feed, changes=True, now=datetime(2026, 10, day, tzinfo=UTC)
+            )
+            self.assertEqual([i["kind"] for i in report["issues"]], expected)
+        self.release(past)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [(i["kind"], i["refs"]) for i in report["issues"]], [("missing", [[2, 1]])]
+        )
+        self.feed.write_bytes(file_bytes())
+        self.assertEqual(self.run_cli("--changes")[0], 2)
+
+    def test_missing_ignores_past_cancelled_and_paired_rekeys(self):
+        self.release(
+            event("replace"),
+            event("past", start=":20260901T115959Z"),
+            event("cancelled", extra="STATUS:CANCELLED\n"),
+        )
+        self.release(event("replacement"))
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual([i["kind"] for i in report["issues"]], ["rekeyed"])
+        self.assertEqual(report["comparisons"][0]["changes"]["missing"], 0)
+
+    def test_missing_recurring_masters_and_exception(self):
+        past = ";VALUE=DATE:20260831"
+        keep = event("keep", start=past)
+        self.release(
+            keep,
+            event("series", start=past, extra="RRULE:FREQ=DAILY\n"),
+            event("series", extra="RECURRENCE-ID;VALUE=DATE:20261019\n"),
+            event(
+                "bounded",
+                start=":20260831T120000Z",
+                extra="RRULE:FREQ=DAILY;UNTIL=20260901T120000Z\n",
+            ),
+            event("ended", start=past, extra="RRULE:FREQ=DAILY;UNTIL=20260831\n"),
+            event("count", extra="RRULE:FREQ=DAILY;COUNT=100\n"),
+            event("rdate", extra="RDATE;VALUE=DATE:20261020\n"),
+        )
+        self.release(keep)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["issues"][0]["refs"], [[2, 2], [2, 3], [2, 4]])
+        counts = report["comparisons"][0]["changes"]
+        self.assertEqual((counts["upcoming"], counts["recurrences_not_judged"]), (3, 2))
+        # Retaining the master does not retain its exception.
+        self.release(
+            event("series", start=past, extra="RRULE:FREQ=DAILY\n"),
+            event("series", extra="RECURRENCE-ID;VALUE=DATE:20261019\n"),
+        )
+        self.release(event("series", start=past, extra="RRULE:FREQ=DAILY\n"))
+        self.assertEqual(
+            self.report("--changes", "--revisions=2")[1]["comparisons"][0]["changes"][
+                "missing"
+            ],
+            1,
+        )
+
+    def test_missing_threshold_boundaries(self):
+        minimum = MISSING_MIN
+        # With exactly minimum removals, this is the largest denominator that flags.
+        limit = minimum * 100 // MISSING_PERCENT
+        for total, removed, expected in (
+            (minimum + 1, minimum - 1, 0),
+            (limit, minimum, 1),
+            (limit + 1, minimum, 0),
+        ):
+            with self.subTest(total=total, removed=removed):
+                events = [event(f"uid-{i}", f"Title {i}") for i in range(total)]
+                self.release(*events)
+                self.release(*events[removed:])
+                code, report = self.report("--changes", "--revisions=2")
+                self.assertEqual(code, expected)
+                self.assertEqual(report["comparisons"][0]["changes"]["missing"], removed)
+
+    def test_shift_threshold_and_floating_and_date_values(self):
+        minimum = SHIFTED_MIN
+        limit = minimum * 100 // SHIFTED_PERCENT
+        for start, moved, unit, amount in (
+            (":20261019T120000", ":20261019T113000", "seconds", -1800),
+            (";VALUE=DATE:20261019", ";VALUE=DATE:20261020", "days", 1),
+        ):
+            for total, changed, expected in (
+                (minimum, minimum - 1, 0),
+                (limit, minimum, 1),
+                (limit + 1, minimum, 0),
+            ):
+                with self.subTest(unit=unit, total=total, changed=changed):
+                    original = [
+                        event(f"uid-{i}", f"Title {i}", start=start) for i in range(total)
+                    ]
+                    self.release(*original)
+                    self.release(
+                        *(
+                            item.replace(f"DTSTART{start}", f"DTSTART{moved}")
+                            if i < changed
+                            else item
+                            for i, item in enumerate(original)
+                        )
+                    )
+                    code, report = self.report("--changes", "--revisions=2")
+                    self.assertEqual(code, expected)
+                    if expected:
+                        self.assertEqual(
+                            report["issues"][0]["offsets"],
+                            [
+                                {"unit": unit, "offset": amount, "count": changed},
+                            ],
+                        )
+
+    def test_offset_only_in_dst_season_in_both_directions(self):
+        zoned, exported = [], []
+        for i in range(SHIFTED_MIN):
+            for month, key in (("01", "winter"), ("07", "summer")):
+                uid = f"{key}{i}"
+                zoned.append(event(uid, uid, start=f";TZID=Europe/Berlin:2027{month}19T120000"))
+                exported.append(event(uid, uid, start=f":2027{month}19T110000Z"))
+        self.release(*zoned)
+        self.release(*exported)
+        self.release(*zoned)
+        code, report = self.report("--changes", "--revisions=3")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [i["offsets"] for i in report["issues"]],
+            [
+                [{"unit": "seconds", "offset": -3600, "count": SHIFTED_MIN}],
+                [{"unit": "seconds", "offset": 3600, "count": SHIFTED_MIN}],
+            ],
+        )
+
+    def test_offsets_crossing_spring_and_fall_transitions_share_one_group(self):
+        starts, moved = [], []
+        for n in range(SHIFTED_MIN):
+            for season, day, before, after in (
+                ("spring", "20270314", "013000", "033000"),
+                ("fall", "20271107", "003000", "023000"),
+            ):
+                uid = f"{season}-{n}"
+                prefix = f";TZID=America/New_York:{day}T"
+                starts.append(event(uid, uid, start=prefix + before))
+                moved.append(event(uid, uid, start=prefix + after))
+        self.release(*starts)
+        self.release(*moved)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        (group,) = report["issues"]
+        self.assertEqual(group["kind"], "shifted")
+        self.assertEqual(
+            group["offsets"],
+            [
+                {"unit": "seconds", "offset": 3600, "count": SHIFTED_MIN},
+                {"unit": "seconds", "offset": 10800, "count": SHIFTED_MIN},
+            ],
+        )
+
+    def test_same_instant_and_type_changes_and_ineligible_pairs(self):
+        old, new = [], []
+        for i in range(SHIFTED_MIN):
+            for key, start, moved, extra in (
+                ("equivalent", ":20261019T100000Z", ";TZID=Europe/Berlin:20261019T120000", ""),
+                ("type", ";VALUE=DATE:20261019", ":20261019T120000Z", ""),
+                ("floating", ":20261019T120000Z", ":20261019T120000", ""),
+                ("recurring", ":20261019T100000Z", ":20261019T120000Z", "RRULE:FREQ=DAILY\n"),
+                (
+                    "exception",
+                    ":20261019T100000Z",
+                    ":20261019T120000Z",
+                    "RECURRENCE-ID:20261019T100000Z\n",
+                ),
+                ("cancelled", ":20261019T100000Z", ":20261019T120000Z", "STATUS:CANCELLED\n"),
+                ("past", ":20260801T100000Z", ":20260801T120000Z", ""),
+            ):
+                uid = f"{key}{i}"
+                old.append(event(uid, uid, start=start, extra=extra))
+                new.append(event(uid, uid, start=moved, extra=extra))
+        self.release(*old)
+        self.release(*new)
+        code, report = self.report("--changes")
+        self.assertEqual((code, report["issues"]), (0, []))
+        counts = report["comparisons"][0]["changes"]
+        self.assertEqual(counts["shift_eligible"], SHIFTED_MIN)
+        self.assertEqual(counts["value_type_changes"], 2 * SHIFTED_MIN)
+
+    def test_changed_vtimezone_is_used_even_for_known_tzid(self):
+        for tzid in ("Audit/Custom", "Europe/Berlin"):
+            with self.subTest(tzid=tzid):
+                for offset in ("+0400", "+0300"):
+                    zone = (
+                        f"BEGIN:VTIMEZONE\nTZID:{tzid}\nBEGIN:STANDARD\nDTSTART:19700101T000000\n"
+                        f"TZOFFSETFROM:{offset}\nTZOFFSETTO:{offset}\nEND:STANDARD\nEND:VTIMEZONE\n"
+                    )
+                    self.release(
+                        *(
+                            event(
+                                f"id-{i}", f"Title {i}", start=f";TZID={tzid}:20261019T120000"
+                            )
+                            for i in range(SHIFTED_MIN)
+                        ),
+                        zone,
+                    )
+                code, report = self.report("--changes", "--revisions=2")
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    report["issues"][0]["offsets"],
+                    [
+                        {"unit": "seconds", "offset": 3600, "count": SHIFTED_MIN},
+                    ],
+                )
+
+    def test_geo_only_is_a_finding_and_other_parser_errors_remain_errors(self):
+        keep = event("clean-private", extra="GEO:-90;180\n")
+        invalid = ("private;0", "91;0", "0;-181", "nan;0", "0;inf")
+        bad = [
+            event(f"private-{i}", f"Title {i}", extra=f"GEO:{value}\n")
+            for i, value in enumerate(invalid)
+        ]
+        self.release(keep, *bad)
+        self.release(keep, *bad[::-1])
+        self.assertEqual(self.run_cli()[0], 2)
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["skipped_versions"], 0)
+        self.assertEqual([(i["kind"], i["count"]) for i in report["issues"]], [("geo", 5)] * 2)
+        self.assertEqual(report["comparisons"][0]["compared"], 6)
+        a, b = report["issues"]
+        self.assertEqual(a["fingerprint"], b["fingerprint"])
+        accept = self.root / "geo-accept.txt"
+        accept.write_text(a["fingerprint"][:20])
+        self.assertEqual(self.report("--changes", "--accept", str(accept))[0], 0)
+        for value in ("clean-private", "Title", "91;0", "20261019", "feed.ics"):
+            self.assertNotIn(value, self.run_cli("--changes")[1])
+        self.feed.write_bytes(
+            file_bytes(keep, event("mixed", start=":invalid", extra="GEO:bad\n"))
+        )
+        code, out, err = self.run_cli("--changes")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("parser error", err)
+        self.assertNotIn("invalid", err)
+
+    def test_accept_rekeyed_and_duplicate_with_no_changes(self):
+        original, renamed = event("private-old"), event("private-new")
+        self.release(original)
+        self.release(renamed, event("private-new", "Second title"))
+        accept = self.root / "private allow.txt"
+        accept.write_text("# empty\n")
+        code, report = self.report("--accept", str(accept))
+        self.assertEqual(code, 1)
+        duplicate, rekeyed = report["issues"]
+        self.assertEqual([duplicate["kind"], rekeyed["kind"]], ["duplicate", "rekeyed"])
+        accept.write_text(
+            f"{duplicate['fingerprint']} # full\n{rekeyed['fingerprint'][:20]}\n{'0' * 20}\n"
+        )
+        code, report = self.report("--accept", str(accept))
+        self.assertEqual((code, report["unmatched_accept_entries"]), (0, 1))
+        self.assertTrue(all(i["accepted"] for i in report["issues"]))
+        code, out, err = self.run_cli("--accept", str(accept))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("findings 0", out)
+        self.assertIn(f"{rekeyed['fingerprint'][:20]} | accepted", out)
+        self.assertIn("unmatched accept entries 1", out)
+        self.assertNotIn(rekeyed["fingerprint"], out)
+
+    def test_fingerprint_stable_under_order_stamps_and_commit_and_addition_changes_it(self):
+        past = event("past", start=";VALUE=DATE:20260801")
+        one = event("series", extra="RECURRENCE-ID;VALUE=DATE:20261019\n")
+        two = event("series", extra="RECURRENCE-ID;VALUE=DATE:20261020\n")
+        digests = []
+        for feed, events in (
+            (self.feed, [past, one]),
+            (
+                self.feed.with_name("other.ics"),
+                [one.replace("DTSTAMP:20260801", "DTSTAMP:20260802"), past],
+            ),
+            (self.feed, [past, one, two]),
+        ):
+            self.feed = feed
+            self.release(*events)
+            self.release(past.replace("DTSTAMP:20260801", "DTSTAMP:20260802"))
+            code, report = self.report("--changes", "--revisions=2")
+            self.assertEqual(code, 1)
+            digest = report["issues"][0]["fingerprint"]
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            digests.append(digest)
+        self.assertEqual(digests[0], digests[1])
+        self.assertNotEqual(digests[0], digests[2])
+
+    def test_accept_missing_without_signature_matches_and_errors(self):
+        self.release(event("old"))
+        self.release(event("unrelated", "Unrelated", start=";VALUE=DATE:20270719"))
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        accept = self.root / "private allow.txt"
+        accept.write_text(report["issues"][0]["fingerprint"])
+        self.assertEqual(self.report("--changes", "--accept", str(accept))[0], 0)
+        for invalid in (None, b"\xff", b"# comment\nprivate malformed line", b"deadbeef\n"):
+            if invalid is None:
+                accept.unlink()
+            else:
+                accept.write_bytes(invalid)
+            code, out, err = self.run_cli("--changes", "--accept", str(accept))
+            self.assertEqual((code, out), (2, ""))
+            self.assertNotIn("private", err)
+
+    def test_ambiguous_accept_prefix_is_an_error(self):
+        self.release(event("a"))
+        self.release(event("new"), event("new", "Other title"))
+        prefix = "a" * 20
+        accept = self.root / "private allow.txt"
+        accept.write_text(prefix + "\n")
+        with mock.patch(
+            "ical_uid_audit._fingerprint", side_effect=[prefix + "b" * 44, prefix + "c" * 44]
+        ):
+            code, out, err = self.run_cli("--accept", str(accept))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("ambiguous fingerprint prefix", err)
+        self.assertNotIn(prefix, err)
 
 
 if __name__ == "__main__":
