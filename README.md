@@ -11,7 +11,7 @@ Add the audit step to your publishing job on a Linux or macOS runner. Check out 
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: salfetka-gold/ical-uid-audit@v0.5.0
+- uses: salfetka-gold/ical-uid-audit@v0.6.0
   with:
     files: dist/calendar.ics
 ```
@@ -23,7 +23,7 @@ To check an unpublished candidate, check out the publishing branch, generate the
 With [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer, run this from the root of the repository that holds your feed:
 
 ```sh
-uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.5.0/ical_uid_audit-0.5.0-py3-none-any.whl#sha256=682066ef8fa291c760e7164eaf7b63a7b92aebdcfd2dbaacc70ed25a68d6ccd9' \
+uvx --from 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.6.0/ical_uid_audit-0.6.0-py3-none-any.whl' \
   ical-uid-audit history --revisions 2 -- dist/calendar.ics
 ```
 
@@ -34,23 +34,70 @@ worktree      events 2 | duplicates 0 | matched 2 | rekeyed 1 | ambiguous 0
 each version is compared with the one below it
 ```
 
-Here, one of the two matching events changed its UID. The first run downloads the tool and its dependencies. The check reads calendars locally. Reports omit event titles, paths, dates and UIDs.
+Here, one of the two matching events changed its UID. The first run downloads the tool and its dependencies. The check reads calendars locally. Reports omit event titles, UIDs, dates, coordinates and paths. They can show commit IDs, event positions, counts, shift offsets and fingerprints.
 
 - Exit 0 means the check passed. Exit 1 means there are findings. Exit 2 means invalid input or an inconclusive comparison.
 - To check an uncommitted candidate locally, generate it in a checkout of the publishing branch and omit `--ref`. `history` compares the working file with the last usable committed version, even if the file was deleted at `HEAD` and the candidate matches an older version. If the working file matches `HEAD` (ignoring CRLF/LF differences), `history` compares the committed version with the previous usable version instead.
 - Use `--ref origin/gh-pages` (or the action's `ref` input) only to audit versions already committed to a branch or commit available locally. This ignores the working copy and exits 2 if the file is absent at the selected commit.
-- Each pair compares consecutive usable versions on the first-parent history. Older empty or unreadable versions are skipped. The newest version must be usable. Renames are not followed. With no findings, the check is inconclusive if the newest pair has no unique matches.
+- Each pair compares consecutive usable versions on the first-parent history. Older empty or unreadable versions are skipped. The newest version must be usable. Renames are not followed. By default, with no findings, the check is inconclusive if the newest pair has no unique matches.
 - A shallow clone can hide the previous version. If `history` cannot find two usable versions in a shallow clone, it exits 2 rather than treating the file as a first publication. Use `fetch-depth: 0` in Actions or `git fetch --unshallow` locally.
-- On a first publication, the action still checks for duplicate identities. If there are none, it passes and reports that there is no earlier version. The CLI requires `--allow-first` for that pass.
-- An intentional UID migration stays visible until the affected comparison leaves the revision window. The CLI checks up to 10 usable versions by default. Set `--revisions N` to change the window.
+- On a first publication, the action still checks for duplicate identities and, with release checks enabled, unusable coordinates. If there are no findings, it passes and reports that there is no earlier version. The CLI requires `--allow-first` for that pass.
+- An intentional migration stays visible, even if accepted, until the affected versions leave the revision window. The CLI checks up to 10 usable versions by default. Set `--revisions N` to change the window.
 
 For several feeds, use a YAML `files: |` block with one path per line. Spaces in names work and blank lines are ignored. The action checks every feed and numbers the reports.
 
 Any exit 2 takes priority over findings. Set `fail-on-findings: 'false'` to warn on findings without failing. Invalid or inconclusive checks still fail. Use the `revisions` input to check more than two usable versions.
 
+Set `changes: 'true'` to check for release changes. Only `'true'` and `'false'` are valid. The default is `'false'`. The `accept` input defaults to empty. Set it to one file path relative to the checkout. The same file is used for all feeds, and unmatched entries are counted separately for each feed.
+
 The `python` input defaults to `python3` and must point to Python 3.11 or newer. The action installs into a private virtual environment without changing `PATH`.
 
 For a pip install and publishing examples, see [Check a feed before publishing](examples/check-before-publishing.md).
+
+## Check what a release changes
+
+Add `--changes` to `history`. The cutoff is the newer version's Git committer time, or the current time for a working copy. The check looks at old start times at or after the cutoff. It uses the UTC date for all-day events and the UTC clock without a zone for floating times.
+
+- `missing` flags loss of every upcoming identity, or loss of at least 5 and at least 25% of upcoming identities. Identity means UID and RECURRENCE-ID. Old cancellations and past events do not count. Events paired as `rekeyed` are not missing.
+- `shifted` flags a nonzero offset shared by at least 3 and at least 25% of the comparable upcoming pairs with the same identity. Pairs must be unique, non-recurring and not cancelled. Zoned times are compared as instants using the feed's VTIMEZONE when present. Floating times use wall time, and DATE values use whole days. Equivalent instants are not shifts. Changes of value type are counted but not compared. Starts whose time zone cannot be resolved are not compared.
+- `geo` flags events with unusable coordinates in any audited version. An event with only GEO parser errors does not stop the rest of the audit. Other parser errors and an empty newest version are still errors.
+
+Recurrences are not expanded. An unbounded RRULE with a usable start counts as upcoming. For a rule with `UNTIL`, the check uses that limit. Rules with `COUNT` and schedules that cannot be judged without expansion are counted but not judged. `--changes` can conclude a comparison from comparable upcoming identities even when no stable signatures match.
+
+### Accept an intentional change
+
+Here a synthetic feed removes its only upcoming event and keeps a past entry. From this project's checkout, with the CLI installed, create a separate demo repository:
+
+```sh
+git init release-demo
+sed 's/20260102/20990102/' examples/combined.ics > release-demo/sample.ics
+git -C release-demo add sample.ics
+git -C release-demo commit -m 'Publish synthetic baseline'
+cp examples/base.ics release-demo/sample.ics
+cd release-demo
+ical-uid-audit history --changes --revisions 2 -- sample.ics
+```
+
+The command exits 1. Its finding line is:
+
+```text
+missing | versions 2 -> 1 | count 1 | e2d5f43acdd21ea712df
+```
+
+```sh
+printf '%s\n' 'e2d5f43acdd21ea712df # intentional removal' > accept.txt
+ical-uid-audit history --changes --revisions 2 --accept accept.txt -- sample.ics
+```
+
+The second run exits 0 and still shows the group:
+
+```text
+missing | versions 2 -> 1 | count 1 | e2d5f43acdd21ea712df | accepted
+```
+
+Use one lowercase hex fingerprint or prefix per line in the UTF-8 accept file. `#` starts a comment. Text prints the first 20 hex characters of the SHA-256 fingerprint. That is 80 bits, enough to make accidental prefix collisions very unlikely in an audit. JSON includes all 64 characters. Both formats show accepted groups. Unmatched entries do not fail the check. An unreadable file, malformed entry or ambiguous prefix exits 2.
+
+Acceptance is tied to the finding kind and affected identities, not the commit or feed path. Adding an affected event changes the fingerprint. `--accept` works without `--changes` for `rekeyed` and `duplicate`. It does not enable the release checks by itself.
 
 ## Other modes
 
@@ -154,6 +201,8 @@ ical-uid-audit overlaps candidate.ics --json > overlap-audit.json
 For `unique`, an empty calendar or invalid identity input causes exit 2. The `stable` check is inconclusive when there are no unique matches and no duplicate findings. With `--uid-counts` it still prints a report for an inconclusive comparison, including when either calendar contains zero VEVENTs. UID counts alone do not change the findings or turn an inconclusive check into a pass. For `overlaps`, when there are no findings, fewer than two eligible events or any invalid events cause exit 2. The overlaps report is still printed so the exclusion counts are available.
 
 On input errors the CLI writes to stderr. In JSON, `refs` contains one-based pairs `[input, event]`. The first VEVENT in the second file is `[2, 1]`. In `history`, inputs are versions numbered newest first. Its JSON report includes the full commit IDs and UID counts for each comparison.
+
+With `--changes` or `--accept`, history groups `issues` by kind and adjacent comparison. `duplicate` and `geo` are grouped by version. Each group includes `inputs`, `count`, `refs`, `fingerprint` and `accepted`. `unmatched_accept_entries` counts entries that matched no group in that audit.
 
 When the parser can identify affected events, `disjoint`, `stable`, and `unique` report the input number, the position of the first affected VEVENT (starting at 1), and the number of affected events. For example, `input 1: event 3 has a GEO parser error (2 events with parser errors)` means you should check the coordinates of the third event first. The diagnostic omits paths, property values, and raw parser messages. Other parsing failures can still produce a file-level error.
 
