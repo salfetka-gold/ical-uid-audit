@@ -8,12 +8,12 @@ For multiple feeds use a YAML `files: |` block with one checkout-relative path p
 
 ## Run the same check locally
 
-Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.3.1` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.3.1), and pip verifies its SHA-256. Dependencies are resolved at install time.
+Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.4.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.4.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.3.1/ical_uid_audit-1.3.1-py3-none-any.whl#sha256=0a98f6c427ce85ace26c4a4a4be746fecb89565b0730739dd2f049c214869502'
+python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.4.0/ical_uid_audit-1.4.0-py3-none-any.whl#sha256=5144a036d7a9d4352ced307c7a7e318874cb175c2d1e2d6d1d302c2ebe9a1fee'
 ```
 
 To check one generated or downloaded file for duplicate identities, use `unique`. It does not need Git or an earlier snapshot. Replace `dist/calendar.ics` with your file's path:
