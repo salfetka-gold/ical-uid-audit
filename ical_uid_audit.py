@@ -40,6 +40,7 @@ SHIFTED_MIN, SHIFTED_PERCENT = 3, 25
 FINGERPRINT_LENGTH = 20
 FORMAT_VERSION = 1
 UNKNOWN_RECURRENCE = object()
+FOLD = re.compile(rb"\r?\n[ \t]")
 
 
 class InputError(ValueError):
@@ -84,6 +85,9 @@ def _values(event, name):
 
 def _calendar(data: bytes) -> Calendar:
     try:
+        # RFC 5545 §3.1: unfold octets before decoding a split UTF-8 sequence.
+        if not data.isascii():
+            data = FOLD.sub(b"", data)
         calendar = Calendar.from_ical(data)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
         raise InputError("could not parse calendar") from exc

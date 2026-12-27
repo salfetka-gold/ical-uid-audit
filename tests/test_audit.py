@@ -58,6 +58,19 @@ class AuditTest(unittest.TestCase):
         a, b = feed(event("сло\n во", "Київ")), feed(event("слово", "Warszawa"))
         self.assertEqual(audit("disjoint", [a, b])["issues"][0]["kind"], "shared")
 
+    def test_folding_inside_utf8_keeps_the_identity(self):
+        for uid in ("café", "€", "😀"):
+            encoded = uid[-1].encode()
+            for split in range(1, len(encoded)):
+                with self.subTest(uid=uid, split=split):
+                    data = file_bytes(event(uid), event(uid)).replace(
+                        encoded, encoded[:split] + b"\r\n " + encoded[split:], 1
+                    )
+                    self.assertEqual(
+                        audit("unique", [parse(data)])["issues"],
+                        [{"kind": "duplicate", "refs": [[1, 1], [1, 2]]}],
+                    )
+
     def test_stamp_only(self):
         new = event().replace("20260801", "20260802")
         report = audit("stable", [feed(event()), feed(new)])
