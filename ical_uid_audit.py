@@ -17,6 +17,7 @@ from itertools import combinations
 from pathlib import Path
 
 from icalendar import Calendar
+from icalendar.parser import Contentlines
 from icalendar.timezone import TZP
 
 # Fields used to match two *candidate* versions of an event. Comparing the
@@ -83,20 +84,50 @@ def _values(event, name):
     return tuple(sorted((v.params.to_ical(), v.to_ical()) for v in values))
 
 
-def _calendar(data: bytes) -> Calendar:
+def _calendar(data: bytes) -> tuple[Calendar, str]:
     if b"\0" in data:
         raise InputError("could not parse calendar")
     try:
         # RFC 5545 §3.1: unfold octets before decoding a split UTF-8 sequence.
-        if not data.isascii():
-            data = FOLD.sub(b"", data)
         # Do not let a lossy decode silently change an event's identity.
-        calendar = Calendar.from_ical(data.decode("utf-8-sig"))
+        text = FOLD.sub(b"", data).decode("utf-8-sig")
+        calendar = Calendar.from_ical(text)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
         raise InputError("could not parse calendar") from None
     if calendar.name != "VCALENDAR" or calendar.errors:
         raise InputError("expected one readable VCALENDAR without parser errors")
-    return calendar
+    return calendar, text
+
+
+def _balanced_components(boundaries):
+    stack = []
+    for kind, name in boundaries:
+        if kind == "BEGIN":
+            stack.append(name)
+        elif not stack or stack.pop() != name:
+            return False
+    return not stack
+
+
+def _parsed_boundaries(text):
+    for line in Contentlines.from_ical(text):
+        # Screen only the name here, using the lenient parser's whitespace rules.
+        # Let parts() handle parameters and the actual value separator.
+        prefix = line.partition(";")[0].partition(":")[0]
+        if prefix.strip().replace(" ", "").replace("\t", "").upper() not in ("BEGIN", "END"):
+            continue
+        try:
+            kind, _, name = line.parts()
+        except ValueError:
+            continue  # The calendar parser has already handled this line.
+        if (kind := kind.upper()) in ("BEGIN", "END"):
+            yield kind, name.rstrip(" \t").upper()
+
+
+def _check_component_boundaries(text):
+    # The parser pops components on END without checking the component name.
+    if not _balanced_components(_parsed_boundaries(text)):
+        raise InputError("could not parse calendar")
 
 
 def _time_type(value):
@@ -201,7 +232,7 @@ def parse(data: bytes, *, changes: bool = False) -> list[Event]:
 
 def _parse(data: bytes, changes: bool) -> list[Event]:
     try:
-        calendar = _calendar(data)
+        calendar, text = _calendar(data)
         parts = calendar.walk()
         events = [part for part in parts if part.name == "VEVENT"]
         invalid = [
@@ -237,6 +268,8 @@ def _parse(data: bytes, changes: bool) -> list[Event]:
                 signature = tuple(_values(event, field) for field in FIELDS)
             release = _release_event(event, zones, provider) if changes else {}
             result.append(Event(n, str(uid), recurrence, signature, **release))
+        # Keep the more specific existing diagnostics for already-invalid events.
+        _check_component_boundaries(text)
         return result
     except InputError:
         raise
@@ -295,7 +328,8 @@ def audit_overlaps(data: bytes) -> dict:
     excluded = dict.fromkeys(("timed", "recurring", "cancelled", "invalid"), 0)
     # As in parse(), silence only the calendar-reading phase, not CLI diagnostics.
     with warnings.catch_warnings(action="ignore"):
-        calendar = _calendar(data)
+        calendar, text = _calendar(data)
+        _check_component_boundaries(text)
         events = calendar.walk("VEVENT")
         for n, event in enumerate(events, 1):
             candidate = _all_day_event(event, n)

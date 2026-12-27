@@ -130,6 +130,54 @@ class AuditTest(unittest.TestCase):
                 ):
                     reader(data)
 
+    def test_component_must_end_with_its_own_name(self):
+        data = file_bytes(event(), event("other"))
+        for reader in (parse, audit_overlaps):
+            with self.subTest(reader=reader):
+                # A different component type cannot close the first VEVENT.
+                with self.assertRaises(InputError):
+                    reader(data.replace(b"END:VEVENT", b"END:VTODO", 1))
+                # Folding and case differences do not change the delimiter name.
+                reader(data.replace(b"END:VEVENT", b"end:ve\r\n vent", 1))
+                reader(data + b" \t\r\n")
+
+    def test_component_check_tolerates_delimiter_whitespace(self):
+        data = file_bytes(event())
+        for reader in (parse, audit_overlaps):
+            with self.subTest(reader=reader):
+                self.assertEqual(
+                    reader(data.replace(b"BEGIN:VEVENT", b"BEGIN :VEVENT")), reader(data)
+                )
+                self.assertEqual(
+                    reader(data.replace(b"END:VEVENT", b"END ;X-EXAMPLE=1:VEVENT")), reader(data)
+                )
+                with self.assertRaises(InputError):
+                    reader(data.replace(b"END:VEVENT", b"END ;X-EXAMPLE=1:VTODO"))
+
+    def test_component_check_sees_two_lenient_delimiters(self):
+        data = file_bytes(event())
+        for begin, end in (
+            (b"BEGIN :VEVENT", b"END :"),
+            (b'b eGiN;X-EXAMPLE="x:y":VEVENT', b"E\tND ;X-EXAMPLE=1 :"),
+        ):
+            spaced = data.replace(b"BEGIN:VEVENT", begin)
+            for reader in (parse, audit_overlaps):
+                with self.subTest(begin=begin, end=end, reader=reader):
+                    self.assertEqual(
+                        reader(spaced.replace(b"END:VEVENT", end + b"VEVENT")), reader(data)
+                    )
+                    with self.assertRaisesRegex(InputError, "could not parse calendar"):
+                        reader(spaced.replace(b"END:VEVENT", end + b"VTODO"))
+
+    def test_component_check_preserves_existing_event_diagnostic(self):
+        data = file_bytes(event("first"), event("second").replace("UID:second\n", ""))
+        data = data.replace(b"END:VEVENT", b"END:VTODO", 1)
+        for changes in (False, True):
+            with self.subTest(changes=changes), self.assertRaisesRegex(
+                InputError, "event 2 must have exactly one nonempty UID"
+            ):
+                parse(data, changes=changes)
+
     def test_cli_reports_parser_error_event_positions_and_counts(self):
         with tempfile.TemporaryDirectory() as d:
             clean = Path(d) / "clean.ics"
