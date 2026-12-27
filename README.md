@@ -18,7 +18,7 @@ Use this example when your publishing branch keeps previous releases of the feed
     changes: 'true'
 ```
 
-If `dist/calendar.ics` is generated but never committed, the example only checks the candidate, not what changed since publication. [Compare with a downloaded copy instead](docs/check-before-publishing.md#when-the-feed-is-not-in-git).
+If `dist/calendar.ics` is generated but never committed, the example only checks the candidate, not what changed since publication. The step warns when it passes without comparing two versions. [Compare with a downloaded copy instead](docs/check-before-publishing.md#when-the-feed-is-not-in-git).
 
 When a candidate drops its only upcoming event but keeps the past events, the step exits 1. The job summary includes a finding like this:
 

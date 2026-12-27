@@ -11,6 +11,10 @@ from test_history import LUNCH, MOVED, TALK, calendar
 
 PROJECT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT / "scripts" / "check-history.sh"
+SINGLE_VERSION_WARNING = (
+    "::warning::feed {} was checked on its own, not compared with an earlier release. "
+    "See the step summary."
+)
 
 
 class ActionTest(unittest.TestCase):
@@ -190,10 +194,48 @@ class ActionTest(unittest.TestCase):
     def test_first_version_passes(self):
         self.commit(LUNCH)
         result = self.run_script()
-        self.assertEqual(result.returncode, 0)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout.splitlines().count(SINGLE_VERSION_WARNING.format(1)), 1)
+        self.assertNotIn("::warning::", self.summary.read_text())
         self.assertIn("no earlier version to compare", self.summary.read_text())
         self.assertIn("only the newest version was checked", self.summary.read_text())
         self.assertIn("stable --changes", self.summary.read_text())
+
+    def test_only_feeds_without_a_comparison_warn(self):
+        self.commit(LUNCH)
+        self.commit(LUNCH, TALK)
+        ignored = "dist/generated.ics"
+        (self.repo / ".gitignore").write_text("dist/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "Ignore generated output")
+        (self.repo / "dist").mkdir()
+        # Calendar properties that resemble the audit's output must not affect the warning.
+        spoof = r"history | versions 1 | findings 0\nno earlier version to compare"
+        (self.repo / self.feed).write_bytes(calendar(LUNCH, (TALK[0], spoof, TALK[2])))
+        for events, files, feed in (
+            ((LUNCH,), f"{ignored}\n{self.feed}", 1),
+            ((MOVED,), f"{self.feed}\n{ignored}", 2),
+        ):
+            with self.subTest(feed=feed):
+                (self.repo / ignored).write_bytes(calendar(*events, (TALK[0], spoof, TALK[2])))
+                self.summary.unlink(missing_ok=True)
+                result = self.run_script(AUDIT_FILES=files)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(
+                    [line for line in result.stdout.splitlines() if line.startswith("::warning::")],
+                    [SINGLE_VERSION_WARNING.format(feed)],
+                )
+                self.assertNotIn("::warning::", self.summary.read_text())
+
+    def test_single_version_findings_do_not_emit_the_comparison_warning(self):
+        self.commit(LUNCH, LUNCH)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("::warning::", result.stdout)
+        result = self.run_script(AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("::warning::Calendar UID audit found issues", result.stdout)
+        self.assertNotIn(SINGLE_VERSION_WARNING.format(1), result.stdout)
 
     def test_previous_file_compares_untracked_snapshots_and_accepts(self):
         previous = "--private baseline.ics"
@@ -207,7 +249,9 @@ class ActionTest(unittest.TestCase):
         self.assertIn("inputs OLD -> NEW", line)
         accept = "--private accept.txt"
         (self.repo / accept).write_text(line.rsplit(" | ", 1)[1] + "\n")
-        self.assertEqual(self.run_script(**inputs, AUDIT_ACCEPT=accept).returncode, 0)
+        result = self.run_script(**inputs, AUDIT_ACCEPT=accept)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("::warning::", result.stdout)
         self.assertEqual(self.run_script(**inputs, AUDIT_FAIL_ON_FINDINGS="false").returncode, 0)
 
     def test_previous_file_missing_is_an_error_even_in_warning_mode(self):

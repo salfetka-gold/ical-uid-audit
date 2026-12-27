@@ -1150,7 +1150,16 @@ def _main(argv) -> int:
         print(json.dumps({"format_version": FORMAT_VERSION, **report}, sort_keys=True))
     else:
         print(render(report))
-    return 2 if "inconclusive_reason" in report else int(findings)
+    status = 2 if "inconclusive_reason" in report else int(findings)
+    # The composite action opens this private descriptor separately from the report.
+    if (
+        status == 0
+        and args.mode == "history"
+        and not report["comparisons"]
+        and os.environ.get("ICAL_UID_AUDIT_ACTION_STATUS_FD") == "3"
+    ):
+        os.write(3, b"single-version\n")
+    return status
 
 
 if __name__ == "__main__":

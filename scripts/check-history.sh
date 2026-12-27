@@ -56,12 +56,15 @@ if [[ -n $audit ]]; then
 else
     command -v -- "$python" >/dev/null || input_error 'Python executable not found; Python 3.11 or newer is required'
     "$python" "$GITHUB_ACTION_PATH/scripts/check-python.py" || input_error 'Python 3.11 or newer is required'
-    venv=$(mktemp -d "$RUNNER_TEMP/ical-uid-audit.XXXXXXXX") || input_error 'could not create a private environment'
-    trap 'rm -rf -- "$venv"' EXIT
+fi
+venv=$(mktemp -d "$RUNNER_TEMP/ical-uid-audit.XXXXXXXX") || input_error 'could not create a private environment'
+trap 'rm -rf -- "$venv"' EXIT
+if [[ -z $audit ]]; then
     "$python" -m venv "$venv" || input_error 'could not create a Python virtual environment'
     "$venv/bin/python" -m pip --disable-pip-version-check --quiet install "$GITHUB_ACTION_PATH" || input_error 'could not install ical-uid-audit'
     audit=$venv/bin/ical-uid-audit
 fi
+status_file=$venv/history-status
 
 feed=0
 had_error=0
@@ -90,14 +93,20 @@ while IFS= read -r file; do
         set -- "$@" "$previous_file"
     fi
     status=0
-    report=$("$audit" "$@" "$file" </dev/null 2>&1) || status=$?
+    # Reset the private status channel for each feed; do not infer it from log text.
+    report=$(ICAL_UID_AUDIT_ACTION_STATUS_FD=3 "$audit" "$@" "$file" \
+        </dev/null 2>&1 3>"$status_file") || status=$?
     printf 'feed %s\n%s\n' "$feed" "$report"
     if [[ -n ${GITHUB_STEP_SUMMARY-} ]]; then
         printf '### feed %s\n\n```text\n%s\n```\n\n' "$feed" "$report" >> "$GITHUB_STEP_SUMMARY"
     fi
 
     case $status in
-        0) ;;
+        0)
+            if [[ -z $previous_file && -s $status_file ]]; then
+                printf '::warning::feed %s was checked on its own, not compared with an earlier release. See the step summary.\n' "$feed"
+            fi
+            ;;
         1) had_findings=1 ;;
         *) had_error=1 ;;
     esac

@@ -97,4 +97,4 @@ Use `history --accept FILE`, with or without `--changes`, or `stable --changes -
 | `accept` | Empty | One checkout-relative path, used for all feeds. Accept entries are matched independently per feed. |
 | `python` | `python3` | Executable with Python 3.11 or newer. The action installs into a private virtual environment and does not change `PATH`. |
 
-In history mode, the action passes `--allow-first` and checks every listed feed. In both modes it writes numbered summaries. It exits 2 if any check is invalid or inconclusive, even if another found issues. Otherwise it exits 1 for unaccepted findings unless warning mode is enabled, and 0 otherwise. It declares no action outputs.
+In history mode, the action passes `--allow-first` and checks every listed feed. In both modes it writes numbered summaries. A history check that passes without comparing versions also emits one warning annotation for that feed, including on a real first publication. The action exits 2 if any check is invalid or inconclusive, even if another found issues. Otherwise it exits 1 for unaccepted findings unless warning mode is enabled, and 0 otherwise. It declares no action outputs.
