@@ -17,6 +17,8 @@ from ical_uid_audit import (
     MISSING_PERCENT,
     SHIFTED_MIN,
     SHIFTED_PERCENT,
+    Event,
+    _group_findings,
     audit_history,
     main,
 )
@@ -1141,6 +1143,28 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("ambiguous fingerprint prefix", err)
         self.assertNotIn(prefix, err)
+
+    def test_accept_prefixes_do_not_scan_every_distinct_fingerprint(self):
+        scans = 0
+
+        class CountedFingerprint(str):
+            def startswith(self, prefix):
+                nonlocal scans
+                scans += 1
+                return super().startswith(prefix)
+
+        n = 100
+        findings = [{"kind": "duplicate", "refs": [[i, 1], [i, 2]]} for i in range(1, n + 1)]
+        feeds = [[Event(1, "uid", (), None), Event(2, "uid", (), None)]] * n
+        digests = [CountedFingerprint(f"{i:020x}" + "a" * 44) for i in range(n)]
+        entries = [f"{i:020x}" for i in range(0, n, 2)] + [
+            f"{i:020x}" for i in range(n, n + n // 2)
+        ]
+        with mock.patch("ical_uid_audit._fingerprint", side_effect=digests):
+            groups, unmatched = _group_findings(findings, feeds, entries)
+        self.assertEqual([item["accepted"] for item in groups], [i % 2 == 0 for i in range(n)])
+        self.assertEqual(unmatched, n // 2)
+        self.assertLessEqual(scans, 2 * len(entries))
 
 
 if __name__ == "__main__":

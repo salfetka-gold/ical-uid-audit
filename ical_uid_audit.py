@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import warnings
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -731,15 +732,18 @@ def _group_findings(issues, feeds, entries):
             if replacements := _possible_replacements(old, new, refs):
                 item["possible_replacements"] = replacements
         result.append(item)
-    fingerprints = {item["fingerprint"] for item in result}
+    fingerprints = sorted({item["fingerprint"] for item in result}) if entries else []
     accepted = set()
     unmatched = 0
     for prefix in entries:
-        matches = {digest for digest in fingerprints if digest.startswith(prefix)}
-        if len(matches) > 1:
+        i = bisect_left(fingerprints, prefix)
+        if i == len(fingerprints) or not fingerprints[i].startswith(prefix):
+            unmatched += 1
+            continue
+        # Distinct digests sharing a prefix are adjacent in sorted order.
+        if i + 1 < len(fingerprints) and fingerprints[i + 1].startswith(prefix):
             raise InputError("ambiguous fingerprint prefix in accept file")
-        accepted.update(matches)
-        unmatched += not matches
+        accepted.add(fingerprints[i])
     for item in result:
         item["accepted"] = item["fingerprint"] in accepted
     return result, unmatched
