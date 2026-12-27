@@ -180,6 +180,21 @@ class ContractTest(unittest.TestCase):
                 self.assertEqual(main(["history", "--json", "feed.ics"]), 0)
         self.assertEqual(json.loads(out.getvalue())["revisions"], [v[0] for v in versions[:10]])
 
+    def test_replacement_does_not_apply_to_overlaps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, new, accept = (root / name for name in ("old.ics", "new.ics", "accept.txt"))
+            old.write_bytes(file_bytes(event("old", "Old", start=";VALUE=DATE:19980101")))
+            new.write_bytes(file_bytes(event("new", "New", start=";VALUE=DATE:19990101")))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["stable", "--changes", "--json", str(old), str(new)]), 2)
+            accept.write_text(json.loads(out.getvalue())["replacement"]["fingerprint"])
+            for reason, summary in (("too_few_eligible_events", "New"), ("invalid_events", "")):
+                new.write_bytes(file_bytes(event("new", summary, start=";VALUE=DATE:19990101")))
+                self.check("overlaps", [new], 2, OVERLAPS, reason=reason)
+                self.check("overlaps", ["--accept", accept, new], 2)
+
     def test_accept_file_grammar(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "accept.txt"

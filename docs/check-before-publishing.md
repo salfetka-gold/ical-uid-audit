@@ -59,6 +59,8 @@ The finding still appears, marked `accepted`, and the check exits 0.
 
 In the Action, put the reviewed file in the checkout and set `accept: accept.txt` under the audit step's `with:`. Keep the entry for as long as that finding is still in the revision window. Once the affected pair is outside the window, `unmatched accept entries` is informational, not a failure. Remove the entry after confirming it is no longer needed for any feed using the file.
 
+If a season change blocks the check with `no comparable events`, the report says: “Compare the new feed with the intended schedule. If the replacement is intended, add <fingerprint> to the accept file.” Put that prefix on its own line in `accept.txt` and use `--accept accept.txt` locally or `accept: accept.txt` in the Action. It covers only this replacement; it does not override findings. If you replace the feed on every release (for example, a weekly programme), use `unique` to check for duplicates instead.
+
 ## When the feed is not in Git
 
 Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. `stable --changes` requires ical-uid-audit 1.2.0 or newer. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
@@ -109,7 +111,7 @@ jobs:
             mv .uid-audit/old.ics.download .uid-audit/old.ics
           fi
       - name: Audit candidate
-        uses: salfetka-gold/ical-uid-audit@v1.3.1
+        uses: salfetka-gold/ical-uid-audit@v1.4.0
         with:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics

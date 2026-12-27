@@ -95,6 +95,68 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(report["comparisons"][0]["inputs"], [2, 1])
         self.assertEqual(report["comparisons"][0]["compared"], 1)
 
+    def test_only_the_newest_inconclusive_replacement_can_be_accepted(self):
+        old = calendar(("old", "Old season", "19980101"))
+        new = calendar(("new", "New season", "19990101"))
+        self.commit(old)
+        self.feed.write_bytes(new)
+        code, blocked = self.report("--changes")
+        self.assertEqual((code, blocked["inconclusive_reason"]), (2, "no_comparable_events"))
+        digest = blocked["replacement"]["fingerprint"]
+        accept = self.root.parent / "accept.txt"
+        accept.write_text(digest)
+        code, without_changes = self.report("--accept", str(accept))
+        self.assertEqual((code, without_changes["unmatched_accept_entries"]), (2, 1))
+        self.assertNotIn("replacement", without_changes)
+
+        for commit in (False, True):
+            with self.subTest(committed=commit):
+                if commit:
+                    self.commit(new)
+                code, approved = self.report("--changes", "--accept", str(accept))
+                self.assertEqual(code, 0)
+                self.assertEqual(approved["replacement"], {"fingerprint": digest, "accepted": True})
+                self.assertEqual(approved["comparisons"][0]["compared"], 0)
+                self.assertNotIn("inconclusive_reason", approved)
+
+        self.commit(calendar(("new", "New season", "19990101"), ("extra", "Added", "19990102")))
+        code, conclusive = self.report("--changes", "--accept", str(accept))
+        self.assertEqual((code, conclusive["unmatched_accept_entries"]), (0, 1))
+        self.assertEqual([pair["compared"] for pair in conclusive["comparisons"]], [1, 0])
+        self.assertNotIn("replacement", conclusive)
+
+        self.feed.write_bytes(calendar(("later", "Later season", "20000101")))
+        code, later = self.report("--changes", "--accept", str(accept))
+        self.assertEqual((code, later["unmatched_accept_entries"]), (2, 1))
+        self.assertFalse(later["replacement"]["accepted"])
+        self.assertNotEqual(later["replacement"]["fingerprint"], digest)
+
+    def test_accepted_replacement_leaves_an_older_pair_finding_in_force(self):
+        self.commit(calendar(("any-uid", "Old season", "19980101")))
+        self.commit(calendar(("new-uid", "Old season", "19980101")))
+        self.feed.write_bytes(calendar(("next", "New season", "19990101")))
+        code, report = self.report("--changes")
+        self.assertEqual(code, 1)
+        (finding,) = report["issues"]
+        self.assertEqual((finding["kind"], finding["inputs"]), ("rekeyed", [3, 2]))
+        accept = self.root.parent / "accept.txt"
+        accept.write_text(report["replacement"]["fingerprint"])
+        code, accepted = self.report("--changes", "--accept", str(accept))
+        self.assertEqual((code, accepted["issues"]), (1, [finding]))
+        self.assertTrue(accepted["replacement"]["accepted"])
+        self.assertNotIn("inconclusive_reason", accepted)
+
+    def test_replacement_does_not_apply_to_the_first_publication(self):
+        first = self.commit(calendar(("old", "Old season", "19980101")))
+        self.feed.write_bytes(calendar(("new", "New season", "19990101")))
+        accept = self.root.parent / "accept.txt"
+        accept.write_text(self.report("--changes")[1]["replacement"]["fingerprint"])
+        for flags, expected in (([], 2), (["--allow-first"], 0)):
+            code, report = self.report("--changes", "--accept", str(accept), "--ref", first, *flags)
+            self.assertEqual((code, report["unmatched_accept_entries"]), (expected, 1))
+            self.assertEqual(report.get("inconclusive_reason"), "no_earlier_version" if expected else None)
+            self.assertNotIn("replacement", report)
+
     def test_finds_the_revision_that_changed_an_identifier(self):
         self.commit(calendar(LUNCH, TALK))
         self.commit(calendar(TALK, MOVED))

@@ -191,6 +191,42 @@ class ActionTest(unittest.TestCase):
         self.assertIn("accept file cannot be read", result.stdout)
         self.assertNotIn("private-missing.txt", result.stdout)
 
+    def test_accepts_only_the_reviewed_feed_and_labels_it_in_the_summary(self):
+        old = ("old-season", "Old season", "19980101")
+        new = ("new-season", "New season", "19990101")
+        twin = "second.ics"
+        for feed in (self.feed, twin):
+            self.commit(old, file=feed)
+            (self.repo / feed).write_bytes(calendar(new))
+        options = {"AUDIT_FILES": f"{self.feed}\n{twin}", "AUDIT_CHANGES": "true"}
+        blocked = self.run_script(**options)
+        self.assertEqual((blocked.returncode, blocked.stderr), (2, ""))
+        first, second = re.findall(r"add ([0-9a-f]{20}) to the accept file", blocked.stdout)
+        self.assertNotEqual(first, second)
+        (self.repo / "accept.txt").write_text(f"{first} # reviewed\n")
+        self.summary.unlink()
+        approved = self.run_script(**options, AUDIT_ACCEPT="accept.txt", AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual((approved.returncode, approved.stderr), (2, ""))
+        summary_a, summary_b = self.summary.read_text().split("### feed 2\n")
+        self.assertIn(f"No events compared in the newest pair; replacement accepted | {first}", summary_a)
+        self.assertNotIn("replacement accepted", summary_b)
+        self.assertIn("inconclusive: no comparable events in the newest pair", summary_b)
+        self.assertIn(f"add {second} to the accept file", summary_b)
+        self.assertIn("unmatched accept entries 1", summary_b)
+
+    def test_previous_file_accepts_a_reviewed_replacement(self):
+        (self.repo / "old.ics").write_bytes(calendar(("old-season", "Old season", "19980101")))
+        (self.repo / self.feed).write_bytes(calendar(("new-season", "New season", "19990101")))
+        options = {"AUDIT_PREVIOUS_FILE": "old.ics", "AUDIT_CHANGES": "true"}
+        blocked = self.run_script(**options)
+        self.assertEqual((blocked.returncode, blocked.stderr), (2, ""))
+        (prefix,) = re.findall(r"add ([0-9a-f]{20}) to the accept file", blocked.stdout)
+        (self.repo / "accept.txt").write_text(prefix)
+        self.summary.unlink()
+        approved = self.run_script(**options, AUDIT_ACCEPT="accept.txt")
+        self.assertEqual((approved.returncode, approved.stderr), (0, ""))
+        self.assertIn(f"No events compared; replacement accepted | {prefix}", self.summary.read_text())
+
     def test_first_version_passes(self):
         self.commit(LUNCH)
         result = self.run_script()

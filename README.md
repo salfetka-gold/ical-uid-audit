@@ -12,7 +12,7 @@ Use this example when your publishing branch keeps previous releases of the feed
     fetch-depth: 0
     persist-credentials: false
 # Generate your feed here.
-- uses: salfetka-gold/ical-uid-audit@v1.3.1
+- uses: salfetka-gold/ical-uid-audit@v1.4.0
   with:
     files: dist/calendar.ics
     changes: 'true'

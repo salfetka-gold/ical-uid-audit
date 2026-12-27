@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -85,6 +86,143 @@ class CompareFilesTest(unittest.TestCase):
         code, out, err = self.cli('--changes')
         self.assertEqual((code, err), (2, ''))
         self.assertIn('inconclusive: no comparable events in the two inputs', out)
+
+    def test_reviewed_replacement_is_not_reported_as_a_comparison(self):
+        self.old.write_bytes(calendar(('first', 'First', '20000101')))
+        self.new.write_bytes(calendar(('second', 'Second', '20000102')))
+        code, blocked = self.report()
+        self.assertEqual((code, blocked['format_version'], blocked['compared']), (2, 1, 0))
+        replacement = blocked['replacement']
+        digest = replacement['fingerprint']
+        self.assertRegex(digest, r'\A[0-9a-f]{64}\Z')
+        self.assertEqual(replacement, {'fingerprint': digest, 'accepted': False})
+        self.assertIn(
+            f'Compare the new feed with the intended schedule. If the replacement is intended, '
+            f'add {digest[:20]} to the accept file.', self.cli('--changes')[1],
+        )
+        for length in (20, 21, 64):
+            with self.subTest(length=length):
+                self.accept.write_text(f'{digest[:length]} # reviewed\n')
+                code, approved = self.report('--accept', self.accept)
+                expected = dict(blocked, replacement={**replacement, 'accepted': True})
+                del expected['inconclusive_reason']
+                self.assertEqual((code, approved), (0, expected))
+        code, text, err = self.cli('--changes', '--accept', self.accept)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(f'No events compared; replacement accepted | {digest[:20]}', text)
+        self.assertNotIn('inconclusive:', text)
+        code, text, err = self.cli('--json', '--uid-counts')
+        self.assertEqual((code, err), (2, ''))
+        self.assertNotIn('replacement', json.loads(text))
+        self.assertEqual(self.cli('--json'), (2, '', 'ical-uid-audit: no unique event pairs to compare\n'))
+
+    def test_replacement_covers_both_snapshots_and_survives_a_rebuild(self):
+        first = event('past', 'Café match', start=';TZID=Test/Review:19980101T120000', extra='\n'.join((
+            'DTEND;TZID=Test/Review:19980101T130000', 'RECURRENCE-ID;TZID=Test/Review:19980101T120000',
+            'RRULE:FREQ=DAILY;COUNT=2', 'RDATE;TZID=Test/Review:19980110T120000',
+            'EXDATE;TZID=Test/Review:19980111T120000', 'EXRULE:FREQ=WEEKLY;COUNT=2',
+            'STATUS:CONFIRMED', 'LOCATION:Hall', 'URL:https://example.org/a', 'DESCRIPTION:old text',
+            'GEO:15.0;20.0', 'X-SCHEDULE:details', 'CREATED:19980101T010000Z',
+            'LAST-MODIFIED:19980101T020000Z', 'SEQUENCE:1',
+            'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT30M', 'DESCRIPTION:Reminder', 'END:VALARM', '',
+        )))
+        second = event('other', 'Another past event', start=':19980104T120000Z', extra='DURATION:PT1H\n')
+        zone = (
+            b'BEGIN:VTIMEZONE\r\nTZID:Test/Review\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n'
+            b'TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n'
+        )
+
+        def snapshot(*events):
+            return file_bytes(*events).replace(b'END:VCALENDAR', zone + b'END:VCALENDAR')
+
+        old = snapshot(first, second)
+        new = snapshot(first.replace('UID:past', 'UID:new').replace('199801', '199901'),
+                       second.replace('UID:other', 'UID:other-new').replace('199801', '199901'))
+        self.old.write_bytes(old)
+        self.new.write_bytes(new)
+        code, report = self.report()
+        digest = report['replacement']['fingerprint']
+        self.assertEqual(code, 2)
+        self.accept.write_text(digest)
+
+        for path, original in ((self.old, old), (self.new, new)):
+            start = original.index(b'BEGIN:VEVENT')
+            end = original.index(b'BEGIN:VTIMEZONE')
+            split = original.index(b'BEGIN:VEVENT', start + 1)
+            rebuilt = original[:start] + original[split:end] + original[start:split] + original[end:]
+            rebuilt = re.sub(rb'(DTSTAMP|CREATED|LAST-MODIFIED):[^\r\n]*', rb'\1:20010101T010101Z', rebuilt)
+            rebuilt = rebuilt.replace(b'SEQUENCE:1', b'SEQUENCE:2').replace(b'Caf\xc3\xa9', b'Caf\xc3\r\n \xa9')
+            path.write_bytes(rebuilt.replace(b'\r\n', b'\n'))
+            self.assertEqual(self.report('--accept', self.accept)[0], 0)
+            changes = (
+                (b'UID:', b'UID:changed-'), (b'Caf', b'Other caf'), (b'T120000', b'T120100'),
+                (b'T130000', b'T130100'), (b'DURATION:PT1H', b'DURATION:PT2H'),
+                (b'RECURRENCE-ID;', b'RECURRENCE-ID;RANGE=THISANDFUTURE;'),
+                (b'COUNT=2', b'COUNT=3'), (b'10T120000', b'12T120000'), (b'11T120000', b'13T120000'),
+                (b'EXRULE:FREQ=WEEKLY', b'EXRULE:FREQ=MONTHLY'),
+                (b'STATUS:CONFIRMED', b'STATUS:TENTATIVE'), (b'LOCATION:Hall', b'LOCATION:Room'),
+                (b'URL:https://example.org/a', b'URL:https://example.org/b'), (b'old text', b'new text'),
+                (b'GEO:15.0;20.0', b'GEO:15.000001;20.0'), (b'X-SCHEDULE:details', b'X-SCHEDULE:more'),
+                (b'TRIGGER:-PT30M', b'TRIGGER:-PT15M'), (b'TZOFFSETTO:+0100', b'TZOFFSETTO:+0200'),
+            )
+            for before, after in changes:
+                with self.subTest(path=path.name, property=before):
+                    self.assertIn(before, original)
+                    path.write_bytes(original.replace(before, after, 1))
+                    code, result = self.report('--accept', self.accept)
+                    self.assertEqual((code, result['unmatched_accept_entries']), (2, 1))
+                    self.assertNotEqual(result['replacement']['fingerprint'], digest)
+            path.write_bytes(original)
+
+        # Keep the candidate path the same when reversing the event sets.
+        self.old.write_bytes(new)
+        self.new.write_bytes(old)
+        code, result = self.report('--accept', self.accept)
+        self.assertEqual((code, result['unmatched_accept_entries']), (2, 1))
+        self.assertNotEqual(result['replacement']['fingerprint'], digest)
+
+    def test_accepting_replacement_does_not_accept_snapshot_findings_or_errors(self):
+        old = event('earlier', 'Old event', start=';VALUE=DATE:19980101')
+        new = event('bad', 'Different event', start=';TZID=Undefined/Test:19980102T120000',
+                    extra='GEO:invalid\n')
+        self.old.write_bytes(file_bytes(old, old))
+        self.new.write_bytes(file_bytes(new))
+        code, blocked = self.report()
+        self.assertEqual(code, 1)
+        self.assertNotIn('inconclusive_reason', blocked)
+        digest = blocked['replacement']['fingerprint']
+        self.accept.write_text(digest)
+        code, approved = self.report('--accept', self.accept)
+        self.assertEqual(code, 1)
+        self.assertTrue(approved['replacement']['accepted'])
+        self.assertEqual(approved['issues'], blocked['issues'])
+        self.assertEqual({g['kind'] for g in approved['issues']}, {'duplicate', 'geo', 'undefined_timezone'})
+
+        self.accept.write_text('\n'.join([digest, *(g['fingerprint'] for g in blocked['issues'])]))
+        self.assertEqual(self.report('--accept', self.accept)[0], 0)
+        self.new.write_bytes(b'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n')
+        code, out, err = self.cli('--changes', '--json', '--accept', self.accept)
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('contains no VEVENTs', err)
+
+    def test_replacement_prefix_is_ambiguous_with_a_finding(self):
+        old = event('earlier', 'Old event', start=';VALUE=DATE:19980101')
+        self.old.write_bytes(file_bytes(old, old))
+        self.new.write_bytes(calendar(('second', 'Second', '20000102')))
+        _, report = self.report()
+        (duplicate,) = report['issues']
+        prefix = duplicate['fingerprint'][:20]
+        collision = prefix + ('a' * 44 if duplicate['fingerprint'][20:] != 'a' * 44 else 'b' * 44)
+        with patch('ical_uid_audit._replacement_fingerprint', return_value=collision):
+            self.accept.write_text(prefix)
+            code, out, err = self.cli('--changes', '--accept', self.accept)
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn('ambiguous fingerprint prefix', err)
+            self.accept.write_text(collision)
+            code, accepted = self.report('--accept', self.accept)
+        self.assertEqual(code, 1)
+        self.assertTrue(accepted['replacement']['accepted'])
+        self.assertFalse(accepted['issues'][0]['accepted'])
 
     def test_zoned_wall_times_at_the_limits_of_the_four_digit_year(self):
         for old, new, code, eligible in (

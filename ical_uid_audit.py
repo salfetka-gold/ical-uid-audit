@@ -43,6 +43,7 @@ FINGERPRINT_LENGTH = 20
 FORMAT_VERSION = 1
 UNKNOWN_RECURRENCE = object()
 FOLD = re.compile(rb"\r?\n[ \t]")
+REPLACEMENT_BOOKKEEPING = frozenset(("DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE"))
 
 
 class InputError(ValueError):
@@ -110,24 +111,29 @@ def _balanced_components(boundaries):
     return not stack
 
 
-def _parsed_boundaries(text):
-    for line in Contentlines.from_ical(text):
-        # Screen only the name here, using the lenient parser's whitespace rules.
-        # Let parts() handle parameters and the actual value separator.
-        prefix = line.partition(";")[0].partition(":")[0]
-        if prefix.strip().replace(" ", "").replace("\t", "").upper() not in ("BEGIN", "END"):
-            continue
+def _content_name(line):
+    # Screen only the name here, using the lenient parser's whitespace rules.
+    prefix = line.partition(";")[0].partition(":")[0]
+    return prefix.strip().replace(" ", "").replace("\t", "").upper()
+
+
+def _component_boundary(line, name):
+    if name in ("BEGIN", "END"):
         try:
-            kind, _, name = line.parts()
+            kind, _, component = line.parts()
         except ValueError:
-            continue  # The calendar parser has already handled this line.
+            return None  # The calendar parser has already handled this line.
         if (kind := kind.upper()) in ("BEGIN", "END"):
-            yield kind, name.rstrip(" \t").upper()
+            return kind, component.rstrip(" \t").upper()
 
 
 def _check_component_boundaries(text):
     # The parser pops components on END without checking the component name.
-    if not _balanced_components(_parsed_boundaries(text)):
+    boundaries = (
+        boundary for line in Contentlines.from_ical(text)
+        if (boundary := _component_boundary(line, _content_name(line))) is not None
+    )
+    if not _balanced_components(boundaries):
         raise InputError("could not parse calendar")
 
 
@@ -654,10 +660,48 @@ def _encoded_identity(identity):
     return uid, [(p.hex(), v.hex()) for p, v in recurrence]
 
 
+def _digest(value):
+    return sha256(json.dumps(value, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 def _fingerprint(kind, affected):
-    return sha256(
-        json.dumps([kind, sorted(affected)], separators=(",", ":")).encode("ascii")
-    ).hexdigest()
+    return _digest([kind, sorted(affected)])
+
+
+def _replacement_snapshot(data):
+    # Use source content lines, not parsed property values: the parser can
+    # normalize or discard details (for instance a malformed GEO value).
+    # Input validation has already checked these same component boundaries.
+    text = FOLD.sub(b"", data).decode("utf-8-sig")
+    stack = [("", [], [])]
+    for line in Contentlines.from_ical(text):
+        name = _content_name(line)
+        boundary = _component_boundary(line, name)
+        if boundary is None:
+            if line and name not in REPLACEMENT_BOOKKEEPING:
+                stack[-1][1].append(line)
+        elif boundary[0] == "BEGIN":
+            stack.append((line, [], []))
+        else:
+            begin, body, events = stack.pop()
+            component = _digest([begin, body, sorted(events), line])
+            parent = stack[-1]
+            if boundary[1] == "VEVENT":
+                parent[2].append(component)
+            else:
+                parent[1].append([component])  # Distinct from a raw content line.
+    _, body, events = stack.pop()
+    return _digest([body, sorted(events)])
+
+
+def _replacement_fingerprint(path, old, new):
+    try:
+        scope = os.path.relpath(path)
+    except ValueError:  # A Windows path can be on a different drive.
+        scope = os.path.abspath(path)
+    return _digest([
+        "replacement-v1", Path(scope).as_posix(), _replacement_snapshot(old), _replacement_snapshot(new)
+    ])
 
 
 def _uid_reuse(old, new, group):
@@ -691,11 +735,14 @@ def _possible_replacements(old, new, refs):
     return count
 
 
-def _group_findings(issues, feeds, entries):
+def _finding_inputs(issue):
+    return tuple(issue.get("inputs") or dict.fromkeys(i for i, _ in issue["refs"]))
+
+
+def _group_findings(issues, feeds, entries, *, replacement=None):
     groups = defaultdict(list)
     for issue in issues:
-        inputs = issue.get("inputs") or tuple(dict.fromkeys(i for i, _ in issue["refs"]))
-        groups[issue["kind"], tuple(inputs)].append(issue)
+        groups[issue["kind"], _finding_inputs(issue)].append(issue)
     result = []
     for (kind, inputs), group in groups.items():
         affected, refs = [], []
@@ -732,7 +779,8 @@ def _group_findings(issues, feeds, entries):
             if replacements := _possible_replacements(old, new, refs):
                 item["possible_replacements"] = replacements
         result.append(item)
-    fingerprints = sorted({item["fingerprint"] for item in result}) if entries else []
+    candidates = result if replacement is None else [*result, replacement]
+    fingerprints = sorted({item["fingerprint"] for item in candidates}) if entries else []
     accepted = set()
     unmatched = 0
     for prefix in entries:
@@ -744,7 +792,7 @@ def _group_findings(issues, feeds, entries):
         if i + 1 < len(fingerprints) and fingerprints[i + 1].startswith(prefix):
             raise InputError("ambiguous fingerprint prefix in accept file")
         accepted.add(fingerprints[i])
-    for item in result:
+    for item in candidates:
         item["accepted"] = item["fingerprint"] in accepted
     return result, unmatched
 
@@ -763,7 +811,7 @@ def audit_history(
         raise InputError("--revisions must be at least 2")
     entries = _accept_entries(accept) if accept is not None else ([] if changes else None)
     labels, feeds, skipped = [], [], 0
-    times = []
+    times, newest = [], []
     for label, data, stamp in _versions(path, ref, timestamps=changes):
         try:
             events = parse(data, changes=changes)
@@ -777,6 +825,8 @@ def audit_history(
         labels.append(label)
         feeds.append(events)
         if changes:
+            if len(newest) < 2:
+                newest.append(data)
             times.append(
                 datetime.fromtimestamp(stamp, UTC)
                 if stamp is not None
@@ -802,11 +852,14 @@ def audit_history(
         "mode": "history",
         "revisions": labels,
         "skipped_versions": skipped,
-        **_audit_snapshots(feeds, pairs, changes, entries),
+        **_audit_snapshots(
+            feeds, pairs, changes, entries,
+            replacement_source=(path, newest[1], newest[0]) if len(newest) == 2 else None,
+        ),
     }
 
 
-def _audit_snapshots(feeds, pairs, changes, entries):
+def _audit_snapshots(feeds, pairs, changes, entries, *, replacement_source=None):
     """Audit parsed feeds and (older, newer, cutoff) triples with one-based indices."""
     issues = []
     for index, events in enumerate(feeds, 1):
@@ -858,8 +911,14 @@ def _audit_snapshots(feeds, pairs, changes, entries):
             sum(event.iana_timezone_without_definition for event in events) for events in feeds
         ]
     if entries is not None:
+        replacement = None
+        if replacement_source is not None:
+            latest = comparisons[0]
+            if not _has_comparison_evidence(latest, issues, latest["inputs"]):
+                replacement = {"fingerprint": _replacement_fingerprint(*replacement_source)}
+                report["replacement"] = replacement
         report["issues"], report["unmatched_accept_entries"] = _group_findings(
-            issues, feeds, entries
+            issues, feeds, entries, replacement=replacement
         )
     return report
 
@@ -875,7 +934,7 @@ def _parse_release_snapshot(data):
     events = parse(data, changes=True)
     if not events:
         raise InputError("contains no VEVENTs")
-    return events
+    return events, data
 
 
 def _audit_files(paths, *, uid_counts, accept):
@@ -883,8 +942,12 @@ def _audit_files(paths, *, uid_counts, accept):
         raise InputError("use stable with exactly two feeds")
     cutoff = _utc_now()
     entries = _accept_entries(accept) if accept is not None else []
-    feeds = [_read_input(path, i, _parse_release_snapshot) for i, path in enumerate(paths, 1)]
-    report = _audit_snapshots(feeds, [(1, 2, cutoff)], True, entries)
+    (old, old_data), (new, new_data) = (
+        _read_input(path, i, _parse_release_snapshot) for i, path in enumerate(paths, 1)
+    )
+    report = _audit_snapshots(
+        [old, new], [(1, 2, cutoff)], True, entries, replacement_source=(paths[1], old_data, new_data)
+    )
     (pair,) = report.pop("comparisons")
     keys = ["compared", "ambiguous_groups", "excluded_events", "changes"]
     if uid_counts:
@@ -894,15 +957,18 @@ def _audit_files(paths, *, uid_counts, accept):
 
 def _has_comparison_evidence(pair, issues, inputs):
     counts = pair.get("changes", {})
+    inputs = tuple(inputs)
     return (
         pair["compared"]
         or counts.get("shift_eligible")
         or counts.get("value_type_changes")
-        or any(item["inputs"] == inputs for item in issues)
+        or any(_finding_inputs(item) == inputs for item in issues)
     )
 
 
 def _inconclusive_reason(report, *, compare_files, allow_first):
+    if report.get("replacement", {}).get("accepted"):
+        return None
     if report["mode"] == "history":
         if not report["comparisons"]:
             return None if allow_first else "no_earlier_version"
@@ -952,6 +1018,18 @@ def _render_groups(report, scope, labels):
         yield f"unmatched accept entries {report['unmatched_accept_entries']}"
 
 
+def _render_replacement(report):
+    replacement = report["replacement"]
+    prefix = replacement["fingerprint"][:FINGERPRINT_LENGTH]
+    if replacement["accepted"]:
+        scope = " in the newest pair" if report["mode"] == "history" else ""
+        return f"No events compared{scope}; replacement accepted | {prefix}"
+    return (
+        "Compare the new feed with the intended schedule. If the replacement is intended, "
+        f"add {prefix} to the accept file."
+    )
+
+
 def _render_history(report: dict) -> str:
     versions = report["revisions"]
     findings = sum(
@@ -991,6 +1069,8 @@ def _render_history(report: dict) -> str:
         rows.extend(_render_groups(report, "versions", list(map(str, range(1, len(versions) + 1)))))
     if report.get("inconclusive_reason") == "no_comparable_events":
         rows.append("inconclusive: no comparable events in the newest pair")
+    if "replacement" in report:
+        rows.append(_render_replacement(report))
     return "\n".join(rows)
 
 
@@ -1041,6 +1121,8 @@ def render(report: dict) -> str:
             "too_few_eligible_events": "fewer than two eligible all-day events",
         }
         rows.append(f"inconclusive: {explanation[reason]}")
+    if "replacement" in report:
+        rows.append(_render_replacement(report))
     return "\n".join(rows)
 
 
