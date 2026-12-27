@@ -150,10 +150,14 @@ class ContractTest(unittest.TestCase):
         with patch("ical_uid_audit._versions", return_value=[unrelated, before]):
             self.check("history", ["feed.ics"], 2, HISTORY,
                        reason="no_comparable_events", text="in the newest pair")
-        with patch("ical_uid_audit._versions", return_value=[clean]):
-            self.check("history", ["feed.ics"], 2, HISTORY,
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("ical_uid_audit._versions", return_value=[clean]),
+        ):
+            feed = Path(directory) / "feed.ics"
+            self.check("history", [feed], 2, HISTORY,
                        reason="no_earlier_version", text="no earlier version to compare")
-            self.check("history", ["--allow-first", "feed.ics"], 0, HISTORY)
+            self.check("history", ["--allow-first", feed], 0, HISTORY)
         with patch("ical_uid_audit._versions", return_value=[newer, before]):
             self.check("history", ["feed.ics"], 1, HISTORY, ["rekeyed"])
             self.check("history", ["--changes", "feed.ics"], 1, RELEASE_HISTORY, ["rekeyed"])
