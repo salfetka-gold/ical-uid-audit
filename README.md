@@ -12,7 +12,7 @@ In your publishing job on Linux or macOS, check out the full Git history and run
     fetch-depth: 0
     persist-credentials: false
 # Generate your feed here.
-- uses: salfetka-gold/ical-uid-audit@v1.2.0
+- uses: salfetka-gold/ical-uid-audit@v1.3.0
   with:
     files: dist/calendar.ics
     changes: 'true'

@@ -94,7 +94,7 @@ jobs:
             mv .uid-audit/old.ics.download .uid-audit/old.ics
           fi
       - name: Audit candidate
-        uses: salfetka-gold/ical-uid-audit@v1.2.0
+        uses: salfetka-gold/ical-uid-audit@v1.3.0
         with:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics
