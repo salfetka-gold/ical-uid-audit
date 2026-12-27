@@ -124,6 +124,7 @@ class ActionTest(unittest.TestCase):
                 summary = self.summary.read_text()
                 self.assertIn("findings 1", summary)
                 self.assertIn("input 1 cannot be read", summary)
+                self.assertIn("check the path and read permissions", summary)
 
     def test_two_files_and_blank_lines(self):
         second = "--second file.ics"
@@ -191,6 +192,8 @@ class ActionTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
         self.assertIn("no earlier version to compare", self.summary.read_text())
+        self.assertIn("only the newest version was checked", self.summary.read_text())
+        self.assertIn("stable --changes", self.summary.read_text())
 
     def test_previous_file_compares_untracked_snapshots_and_accepts(self):
         previous = "--private baseline.ics"
@@ -216,6 +219,7 @@ class ActionTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("input 1 cannot be read", self.summary.read_text())
+        self.assertIn("check the path and read permissions", self.summary.read_text())
         self.assertNotIn("private baseline.ics", result.stdout + result.stderr)
 
     def test_rejects_invalid_previous_file_inputs(self):

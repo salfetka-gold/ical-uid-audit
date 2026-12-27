@@ -32,6 +32,12 @@ For comparisons, the cutoff is the newer Git version's committer time, or the cu
 
 Only VEVENTs are audited. Neither this check nor the others validate every iCalendar rule or prove that the feed contains every event from its source.
 
+## Fix UIDs that change on every export
+
+`rekeyed` means a matched event has a different UID. If this was not intentional, fix the generator rather than accepting a new fingerprint on each run. Reuse the UID already published for the same event if you can recover the mapping. For new events, derive the UID from a persistent source ID and a namespace you control, or generate it once and store it. Do not use a fresh random ID, an event's position, or a title or date that can change.
+
+Set the UID explicitly in the generator: the event's `UID` property in Python `icalendar`, `event.id(...)` in JavaScript `ical-generator`, or `event.uid = ...` in Ruby `icalendar`. Generate twice from unchanged source data and compare the snapshots; then compare the candidate against what subscribers actually downloaded. A deliberate one-time UID migration can still report `rekeyed` against the published copy.
+
 ## Try the bundled examples
 
 Run these from a checkout with the CLI installed:

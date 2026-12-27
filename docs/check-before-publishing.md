@@ -2,28 +2,41 @@
 
 ## When the feed is in Git
 
-Give the audit job `contents: read` permission and keep publishing permissions separate. Check out the publishing branch with full history, generate the candidate in that checkout and run the audit before uploading or committing it. For multiple feeds use a YAML `files: |` block with one checkout-relative path per line. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
+Give the audit job `contents: read` permission and keep publishing permissions separate. Use Python 3.11–3.15 on the runner. Check out the publishing branch with full history, generate the candidate at the same path as the last committed feed, and run the audit before uploading or committing it. Keep the published snapshot at that path in Git for the next run.
+
+For multiple feeds use a YAML `files: |` block with one checkout-relative path per line. The job summary numbers the nonblank entries in the order listed, without showing their paths. For an unreadable feed, check that the generator wrote the corresponding file in the checkout and that the audit can read it. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
 
 ## Run the same check locally
 
-From the root of your feed checkout, use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.3.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.3.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
+Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.3.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.3.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.3.0/ical_uid_audit-1.3.0-py3-none-any.whl#sha256=3c5977b42c28f80559300cbb786fc473fa6912367f6fcd4c4d397a84bf3ab3a1'
+```
+
+To check one generated or downloaded file for duplicate identities, use `unique`. It does not need Git or an earlier snapshot. Replace `dist/calendar.ics` with your file's path:
+
+```sh
+ical-uid-audit unique -- dist/calendar.ics
+```
+
+To compare a candidate with the last release committed at the same path, run this from the root of the feed checkout, once per feed:
+
+```sh
 ical-uid-audit history --changes --revisions 2 --allow-first -- dist/calendar.ics
 ```
 
 - Without `--ref`, a changed working file is the newest version, even if the file was deleted at `HEAD` and the candidate matches an older version. If the file matches `HEAD` (ignoring CRLF/LF differences), the newest version is the committed one.
 - Use `--ref origin/gh-pages` (or the action's `ref`) only for committed versions after fetching that branch. It ignores the working file, and the feed must exist at the selected commit. In a bare repository, run from its root and use `--ref` with a path relative to that root.
 - The check walks first-parent changes to that path, without following renames. It compares adjacent usable versions, skipping older empty or unreadable snapshots and consecutive identical contents. The newest snapshot must be usable.
-- A first publication still checks the newest version for findings. With no findings it passes only with `--allow-first`, which the action always supplies. If there is only one usable version in a shallow clone, the audit exits 2 rather than assuming first publication.
+- With only one usable version, the audit checks that snapshot but cannot compare releases. With no findings it passes with `--allow-first`, which the action always supplies. This also happens on every run if the generated path is ignored and has never been committed; [use two snapshots instead](#when-the-feed-is-not-in-git). If there is only one usable version in a shallow clone, the audit exits 2 rather than assuming first publication.
 - Review the match count as well as the exit code. An intentional migration remains visible, even after accepting it, until it leaves the revision window. The CLI defaults to 10 usable versions; the action defaults to 2.
 
 ## Try an intentional removal
 
-From this checkout with the CLI installed and a Git author name and email configured, create a synthetic feed in a separate local repository:
+From a checkout of `ical-uid-audit` (not your feed repository), with the CLI installed and a Git author name and email configured, create a synthetic feed in a separate local repository:
 
 ```sh
 git init release-demo
@@ -44,11 +57,13 @@ ical-uid-audit history --changes --revisions 2 --accept accept.txt -- sample.ics
 
 The finding still appears, marked `accepted`, and the check exits 0.
 
+In the Action, put the reviewed file in the checkout and set `accept: accept.txt` under the audit step's `with:`. Keep the entry for as long as that finding is still in the revision window. Once the affected pair is outside the window, `unmatched accept entries` is informational, not a failure. Remove the entry after confirming it is no longer needed for any feed using the file.
+
 ## When the feed is not in Git
 
 Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. `stable --changes` requires ical-uid-audit 1.2.0 or newer. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
 
-For Pages, enable GitHub Actions as the source, set `CALENDAR_URL` to the published feed URL, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
+For Pages, enable GitHub Actions as the Pages source. Set the repository Actions variable `CALENDAR_URL` to the public URL of the `.ics` file, not the Pages homepage, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
 
 ```yaml
 name: Publish calendar
@@ -116,8 +131,8 @@ jobs:
         id: deployment
 ```
 
-For the first publication, dispatch manually with `first_publication` checked to compare the candidate with itself. This checks that the file is complete and has no duplicates, bad coordinates or undefined time zones, but does not check for changes. Like any `stable --changes` run it needs a [conclusive pair](contract.md#exit-codes): if no event has both a summary and a start, it can exit 2 without findings.
+If there is no published copy yet, the `push` trigger cannot supply a baseline. Once the workflow is on the default branch, dispatch it manually with `first_publication` checked to compare the candidate with itself. This checks that the file is complete and has no duplicates, bad coordinates or undefined time zones, but does not check for changes. Like any `stable --changes` run it needs a [conclusive pair](contract.md#exit-codes): if no event has both a summary and a start, it can exit 2 without findings.
 
 Later runs need the published feed to exist at `CALENDAR_URL`. An HTTP error, a file the audit cannot parse, a missing final `END:VCALENDAR` line or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
 
-Repeat the check for each feed. To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history.
+Repeat the check for each feed (one Action step per `previous-file`). To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history. Pass the file with `--accept` locally or `accept` in the Action.

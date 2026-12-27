@@ -474,7 +474,7 @@ def _versions(path: Path, ref: str | None, *, timestamps: bool = False):
         try:
             candidate = path.read_bytes()
         except OSError:
-            raise InputError("input 1 cannot be read") from None
+            raise InputError("input 1 cannot be read; check the path and read permissions") from None
     directory = _history_directory(path)
     repository = _git(directory, "rev-parse", "--is-bare-repository", "--absolute-git-dir")
     if repository.returncode:
@@ -981,7 +981,10 @@ def _render_history(report: dict) -> str:
     if report["comparisons"]:
         rows.append("each version is compared with the one below it")
     else:
-        rows.append("no earlier version to compare")
+        rows.append("no earlier version to compare; only the newest version was checked")
+        rows.append(
+            "To compare releases, keep snapshots at this Git path or use stable --changes with two files."
+        )
     if report["skipped_versions"]:
         rows.append(f"skipped versions {report['skipped_versions']} (empty or unreadable)")
     if "unmatched_accept_entries" in report:
@@ -1045,7 +1048,7 @@ def _read_input(path, index, parse_input):
     try:
         return parse_input(path.read_bytes())
     except OSError:
-        raise InputError(f"input {index} cannot be read") from None
+        raise InputError(f"input {index} cannot be read; check the path and read permissions") from None
     except InputError as exc:
         raise InputError(f"input {index}: {exc}") from None
 
