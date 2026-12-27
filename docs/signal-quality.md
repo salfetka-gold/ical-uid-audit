@@ -2,9 +2,9 @@
 
 ## How often would the check flag a release?
 
-We replayed `history --changes` at `4e497d3`, without an accept file, on 4,765 pairs of neighboring usable versions of public calendar files. There were 4,228 passes, 513 comparisons with findings (exit 1), and 24 inconclusive comparisons (exit 2).
+In the first study, some feeds were chosen because they already had defects. We replayed `history --changes` at `4e497d3`, without an accept file, on 4,765 pairs of neighboring usable versions. There were 4,228 passes, 513 comparisons with findings (exit 1), and 24 inconclusive comparisons (exit 2).
 
-Counting files updated in the same publisher release together, 478 of 1,597 releases had findings and another 7 were inconclusive. Across 29 sources with comparisons, the median was 1.69 releases with findings per 100 releases. Seven sources tied for worst: every observed release had findings, including 59 of 59 for the [VCT calendar](public-feeds.md) and just one observed release for one of the other sources. Unfixed problems could block repeatedly.
+Counting files updated in the same publisher release together, 478 of 1,597 releases had findings and another 7 were inconclusive. Across 29 sources with comparisons, the median was 1.69 releases with findings per 100 releases. Every observed release had findings for seven sources, one of which had only one observed release. Unfixed problems could block repeatedly.
 
 ## What did findings mean?
 
@@ -18,7 +18,17 @@ Counting files updated in the same publisher release together, 478 of 1,597 rele
 | `undefined_timezone` | 1 | 118 | 36,098 | 25 | 25 | 0 | 0 | 0 |
 | Total reviewed | — | — | — | 127 | 92 | 13 | 3 | 19 |
 
-A group can contain many findings; its judgment does not apply to every member. Most reviewed groups contained a defect that could affect subscribers. Some captured intentional changes worth confirming, especially among `missing` groups. All reviewed false signals were `rekeyed` groups. These are judgments about sampled groups, not about all red runs.
+A group can contain many findings; its judgment does not apply to every member. Most reviewed groups contained defects that could affect subscribers. Some captured intentional changes worth confirming, especially `missing` groups. The three false signals were all `rekeyed` groups. These judgments do not represent all blocked runs.
+
+## First runs on 31 other feeds
+
+We used GitHub code and repository searches to select public calendar outputs by topic, not by known audit findings: one `.ics` file per publisher, with at least 10 distinct snapshots in Git. No repository was in both studies. This was not a random sample and excludes feeds without enough history in Git.
+
+On the latest saved snapshot of each feed, we ran the [documented release check](check-before-publishing.md#run-the-same-check-locally) with 1.2.0 and no accept file. All 31 runs had an earlier version to compare: 27 passed and 4 would have blocked, all for real UID changes. In one feed, only past events were affected. Replaying the same snapshots with 1.3.1 gave the same exit codes and findings.
+
+Of 1,585 older runs, 304 had findings (exit 1) and 17 could not complete or reach a conclusion (exit 2). Three feeds had findings on every older run tested. Three of the reviewed exit-2 runs were normal changes to the date range, not feed defects.
+
+We reviewed 19 older blocks alongside the latest runs to cover each finding type or inconclusive reason seen per feed. One contained a false `rekeyed` signal in both versions: the old entry kept its UID and URL, but the check matched it to a different entry. In 9 of the 19 older blocks, we could not determine whether at least one reported issue reflected a feed defect. This targeted review does not estimate the false-block rate.
 
 ## What did it miss?
 
@@ -42,8 +52,8 @@ The run exited 0 and printed `upcoming 20 | missing candidates 1`. If the missin
 
 ## What this cannot tell you
 
-- Some feeds were chosen because they already had defects. The review took up to 25 groups per kind and spread them across sources, not in proportion to how often kinds or sources appeared. Each of `shifted`, `geo`, and `undefined_timezone` came from just one source for that kind.
-- AI agents judged the groups from file and commit evidence. They left 19 of 127 groups unclear. No publishers were asked to confirm the judgments, and calendar clients were not tested.
-- In a separate sample of 25 green comparisons with substantial edits, the review found no missed change that met the documented checks' rules. That result does not rule out the [misses above](#what-did-it-miss).
+- The first study reviewed up to 25 groups per kind, spread across sources rather than in proportion to how often kinds appeared. Each of `shifted`, `geo`, and `undefined_timezone` came from just one source for that kind.
+- AI agents judged the findings from file and commit evidence, leaving 19 of 127 groups unclear in the first study. No publishers were asked to confirm the judgments, and calendar clients were not tested.
+- Among 25 green comparisons with substantial edits in the first study, the review found no missed change that met the documented rules. That does not rule out the [misses above](#what-did-it-miss).
 
-To decide whether to block publishing, try the check on your own feed history and review the findings first. This study does not estimate how often your job will fail or how often its findings will be wrong.
+Neither study estimates how often your job will fail or how often its findings will be wrong. Before blocking publishing, try the check on your own feed history and review the findings.

@@ -32,7 +32,7 @@ Version 1 is the newest. Review the change; if it is intentional, [accept its fi
 - [Check a feed published without Git history](docs/check-before-publishing.md#when-the-feed-is-not-in-git)
 - [Fix UIDs that change on every export](docs/checks.md#fix-uids-that-change-on-every-export)
 - [What each check does and when it can miss a change](docs/checks.md)
-- [How often the check flagged public feed releases](docs/signal-quality.md)
+- [What the check flagged on first runs and in public feed histories](docs/signal-quality.md)
 - [CI contract: exit codes, JSON, fingerprints, action inputs and compatibility](docs/contract.md)
 - [Defects found in public feeds](docs/public-feeds.md)
 
