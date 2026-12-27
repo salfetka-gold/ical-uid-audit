@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha256
+from heapq import heappop, heappush
 from importlib import resources
-from itertools import combinations
 from pathlib import Path
 
 from icalendar import Calendar
@@ -323,6 +323,28 @@ def _all_day_event(event, n: int) -> AllDayEvent | str:
         return "invalid"
 
 
+def _overlap_pairs(group):
+    active = defaultdict(set)
+    endings = []
+    for event in sorted(group, key=lambda candidate: candidate.start):
+        while endings and endings[0][0] <= event.start:
+            _, number, uid = heappop(endings)
+            active[uid].remove(number)
+            if not active[uid]:
+                del active[uid]
+        # Every remaining interval overlaps. Group by UID so that even many
+        # simultaneous events with the same UID cost no pairwise comparisons.
+        for uid, numbers in active.items():
+            if uid != event.uid:
+                for number in numbers:
+                    if number < event.number:
+                        yield number, event.number
+                    else:
+                        yield event.number, number
+        active[event.uid].add(event.number)
+        heappush(endings, (event.end, event.number, event.uid))
+
+
 def audit_overlaps(data: bytes) -> dict:
     groups = defaultdict(list)
     excluded = dict.fromkeys(("timed", "recurring", "cancelled", "invalid"), 0)
@@ -340,9 +362,8 @@ def audit_overlaps(data: bytes) -> dict:
 
     issues = []
     for group in groups.values():
-        for a, b in combinations(group, 2):
-            if a.uid != b.uid and a.start < b.end and b.start < a.end:
-                issues.append({"kind": "overlap", "refs": [[1, a.number], [1, b.number]]})
+        for a, b in _overlap_pairs(group):
+            issues.append({"kind": "overlap", "refs": [[1, a], [1, b]]})
     issues.sort(key=lambda issue: issue["refs"])
     return {
         "mode": "overlaps",

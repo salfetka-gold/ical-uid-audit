@@ -2,15 +2,26 @@ import contextlib
 import io
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import unittest
 import warnings
+from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from ical_uid_audit import InputError, audit, audit_overlaps, main, parse, render
+from ical_uid_audit import (
+    InputError,
+    _all_day_event,
+    audit,
+    audit_overlaps,
+    main,
+    parse,
+    render,
+)
 
 
 def event(uid="id", name="Private meeting", extra="", start=";VALUE=DATE:20261019"):
@@ -597,6 +608,61 @@ class UidCountsTest(unittest.TestCase):
 
 
 class OverlapsTest(unittest.TestCase):
+    def test_disjoint_intervals_with_one_title_do_not_scan_all_pairs(self):
+        comparisons = 0
+
+        class CountedDate(date):
+            def __lt__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__lt__(other)
+
+            def __le__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__le__(other)
+
+        def count_dates(component, n):
+            candidate = _all_day_event(component, n)
+            start, end = candidate.start, candidate.end
+            return replace(
+                candidate,
+                start=CountedDate(start.year, start.month, start.day),
+                end=CountedDate(end.year, end.month, end.day),
+            )
+
+        start = date(2027, 1, 1)
+        days = [start + timedelta(days=i) for i in range(100)]
+        data = file_bytes(*(
+            event(str(i), start=f";VALUE=DATE:{day:%Y%m%d}") for i, day in enumerate(days)
+        ))
+        with mock.patch("ical_uid_audit._all_day_event", side_effect=count_dates):
+            self.assertEqual(audit_overlaps(data)["issues"], [])
+        self.assertLess(comparisons, 10 * len(days))
+
+    def test_overlaps_matches_quadratic_reference(self):
+        rng = random.Random(5545)
+        origin = date(2027, 1, 1)
+        for _ in range(20):
+            rows = [
+                (rng.randrange(4), rng.randrange(3), rng.randrange(20), rng.randrange(1, 8))
+                for _ in range(40)
+            ]
+            data = file_bytes(*(
+                event(
+                    str(uid), str(title), extra=f"DURATION:P{duration}D\n",
+                    start=f";VALUE=DATE:{origin + timedelta(days=start):%Y%m%d}",
+                )
+                for uid, title, start, duration in rows
+            ))
+            expected = []
+            for i, (uid, title, start, duration) in enumerate(rows, 1):
+                for j in range(i + 1, len(rows) + 1):
+                    u, t, s, d = rows[j - 1]
+                    if uid != u and title == t and start < s + d and s < start + duration:
+                        expected.append({"kind": "overlap", "refs": [[1, i], [1, j]]})
+            self.assertEqual(audit_overlaps(data)["issues"], expected)
+
     def test_same_span_and_changed_end_with_different_uids(self):
         report = audit_overlaps(
             file_bytes(
