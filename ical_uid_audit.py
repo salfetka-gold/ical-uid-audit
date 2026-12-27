@@ -894,6 +894,26 @@ def _has_comparison_evidence(pair, issues, inputs):
     )
 
 
+def _inconclusive_reason(report, *, compare_files, allow_first):
+    if report["mode"] == "history":
+        if not report["comparisons"]:
+            return None if allow_first else "no_earlier_version"
+        latest = report["comparisons"][0]
+        if not _has_comparison_evidence(latest, report["issues"], latest["inputs"]):
+            return "no_comparable_events"
+    elif compare_files:
+        if not _has_comparison_evidence(report, report["issues"], [1, 2]):
+            return "no_comparable_events"
+    elif report["mode"] == "stable" and not report["compared"]:
+        return "no_comparable_events"
+    elif report["mode"] == "overlaps":
+        if report["excluded_events"]["invalid"]:
+            return "invalid_events"
+        if report["eligible_events"] < 2:
+            return "too_few_eligible_events"
+    return None
+
+
 def _render_changes(counts):
     return (
         f"upcoming {counts['upcoming']} | missing candidates {counts['missing']}"
@@ -958,6 +978,8 @@ def _render_history(report: dict) -> str:
         rows.append(f"skipped versions {report['skipped_versions']} (empty or unreadable)")
     if "unmatched_accept_entries" in report:
         rows.extend(_render_groups(report, "versions", list(map(str, range(1, len(versions) + 1)))))
+    if report.get("inconclusive_reason") == "no_comparable_events":
+        rows.append("inconclusive: no comparable events in the newest pair")
     return "\n".join(rows)
 
 
@@ -1001,6 +1023,13 @@ def render(report: dict) -> str:
             rows.append(
                 item["kind"] + "  " + ", ".join(f"input {i} event {n}" for i, n in item["refs"])
             )
+    if reason := report.get("inconclusive_reason"):
+        explanation = {
+            "no_comparable_events": "no comparable events in the two inputs",
+            "invalid_events": "some events could not be checked because they are invalid",
+            "too_few_eligible_events": "fewer than two eligible all-day events",
+        }
+        rows.append(f"inconclusive: {explanation[reason]}")
     return "\n".join(rows)
 
 
@@ -1101,27 +1130,16 @@ def _main(argv) -> int:
     except InputError as exc:
         print(f"ical-uid-audit: {exc}", file=sys.stderr)
         return 2
+    findings = any(not item.get("accepted") for item in report["issues"])
+    if not findings and (reason := _inconclusive_reason(
+        report, compare_files=compare_files, allow_first=args.allow_first
+    )):
+        report["inconclusive_reason"] = reason
     if args.json:
         print(json.dumps({"format_version": FORMAT_VERSION, **report}, sort_keys=True))
     else:
         print(render(report))
-    findings = any(not item.get("accepted") for item in report["issues"])
-    if args.mode == "history" and not findings:
-        if not report["comparisons"]:
-            return 0 if args.allow_first else 2
-        latest = report["comparisons"][0]
-        return 0 if _has_comparison_evidence(latest, report["issues"], latest["inputs"]) else 2
-    if compare_files and not findings:
-        return 0 if _has_comparison_evidence(report, report["issues"], [1, 2]) else 2
-    if args.mode == "stable" and not report["compared"] and not report["issues"]:
-        return 2
-    if (
-        args.mode == "overlaps"
-        and not report["issues"]
-        and (report["eligible_events"] < 2 or report["excluded_events"]["invalid"])
-    ):
-        return 2
-    return int(findings)
+    return 2 if "inconclusive_reason" in report else int(findings)
 
 
 if __name__ == "__main__":

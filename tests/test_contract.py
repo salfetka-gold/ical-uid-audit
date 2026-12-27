@@ -72,7 +72,7 @@ class ContractTest(unittest.TestCase):
         else:
             self.assertIs(type(value), shape)
 
-    def check(self, mode, args, code, shape=None, kinds=()):
+    def check(self, mode, args, code, shape=None, kinds=(), *, reason=None, text=None):
         for flags in ([], ["--json"]):
             with self.subTest(mode=mode, args=args, flags=flags):
                 out, err = io.StringIO(), io.StringIO()
@@ -88,10 +88,13 @@ class ContractTest(unittest.TestCase):
                     self.assertTrue(out.getvalue())
                     if flags:
                         report = json.loads(out.getvalue())
+                        self.assertEqual(report.pop("inconclusive_reason", None), reason)
                         self.assert_shape(report, shape)
                         self.assertEqual(report["format_version"], 1)
                         self.assertEqual(report["mode"], mode)
                         self.assertEqual([i["kind"] for i in report["issues"]], list(kinds))
+                    elif text:
+                        self.assertIn(text, out.getvalue())
 
     def test_snapshot_modes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -123,10 +126,17 @@ class ContractTest(unittest.TestCase):
                 ["--uid-counts", base, unrelated],
                 2,
                 {**STABLE, "uid_counts": UID_COUNTS},
+                reason="no_comparable_events",
+                text="inconclusive: no comparable events in the two inputs",
             )
             self.check("overlaps", [base], 0, OVERLAPS)
             self.check("overlaps", [overlap], 1, OVERLAPS, ["overlap"])
-            self.check("overlaps", [unrelated], 2, OVERLAPS)
+            self.check("overlaps", [unrelated], 2, OVERLAPS,
+                       reason="too_few_eligible_events", text="fewer than two eligible")
+            ineligible = root / "ineligible.ics"
+            ineligible.write_bytes(file_bytes(a, b, event("no-summary", "")))
+            self.check("overlaps", [ineligible], 2, OVERLAPS,
+                       reason="invalid_events", text="they are invalid")
             self.check("overlaps", [invalid], 2)
 
     def test_history_report_profiles(self):
@@ -138,7 +148,12 @@ class ContractTest(unittest.TestCase):
         with patch("ical_uid_audit._versions", return_value=[clean, before]):
             self.check("history", ["feed.ics"], 0, HISTORY)
         with patch("ical_uid_audit._versions", return_value=[unrelated, before]):
-            self.check("history", ["feed.ics"], 2, HISTORY)
+            self.check("history", ["feed.ics"], 2, HISTORY,
+                       reason="no_comparable_events", text="in the newest pair")
+        with patch("ical_uid_audit._versions", return_value=[clean]):
+            self.check("history", ["feed.ics"], 2, HISTORY,
+                       reason="no_earlier_version", text="no earlier version to compare")
+            self.check("history", ["--allow-first", "feed.ics"], 0, HISTORY)
         with patch("ical_uid_audit._versions", return_value=[newer, before]):
             self.check("history", ["feed.ics"], 1, HISTORY, ["rekeyed"])
             self.check("history", ["--changes", "feed.ics"], 1, RELEASE_HISTORY, ["rekeyed"])

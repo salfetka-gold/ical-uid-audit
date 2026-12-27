@@ -76,6 +76,16 @@ class CompareFilesTest(unittest.TestCase):
         self.assertEqual((code, report['changes']['upcoming']), (1, 1))
         self.assertEqual(report['issues'][0]['refs'], [[1, 1]])
 
+    def test_explains_when_neither_snapshot_has_comparable_events(self):
+        self.old.write_bytes(calendar(('first', 'First', '20000101')))
+        self.new.write_bytes(calendar(('second', 'Second', '20000102')))
+        code, report = self.report()
+        self.assertEqual((code, report['issues']), (2, []))
+        self.assertEqual(report['inconclusive_reason'], 'no_comparable_events')
+        code, out, err = self.cli('--changes')
+        self.assertEqual((code, err), (2, ''))
+        self.assertIn('inconclusive: no comparable events in the two inputs', out)
+
     def test_invalid_or_missing_snapshot_is_not_a_first_release(self):
         for index, path in enumerate((self.old, self.new), 1):
             original = path.read_bytes()

@@ -180,6 +180,22 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual([c["compared"] for c in report["comparisons"]], [0, 1])
 
+    def test_release_history_explains_inconclusive_newest_comparison(self):
+        self.commit(calendar(("first", "Synthetic first", "20000101")))
+        self.commit(calendar(("second", "Synthetic second", "20000102")))
+        args = ("--changes", "--revisions", "2", "--allow-first")
+        code, out, err = self.run_cli(*args)
+        self.assertEqual((code, err), (2, ""))
+        self.assertIn("inconclusive: no comparable events in the newest pair", out)
+        code, report = self.report(*args)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["issues"], [])
+        self.assertEqual(report["inconclusive_reason"], "no_comparable_events")
+        self.commit(calendar(("second", "Synthetic second", "20000102"), LUNCH))
+        code, report = self.report(*args)
+        self.assertEqual(code, 0)
+        self.assertNotIn("inconclusive_reason", report)
+
     def test_shallow_clone_does_not_pass_as_a_first_version(self):
         self.commit(calendar(LUNCH))
         self.commit(calendar(MOVED))
