@@ -120,6 +120,16 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(InputError):
                 parse(data)
 
+    def test_rejects_octets_that_cannot_be_calendar_text(self):
+        for octets in (b"\xff", b"\0"):
+            data = file_bytes(event()).replace(b"UID:", b"UID:" + octets)
+            for reader in (parse, audit_overlaps):
+                with (
+                    self.subTest(octets=octets, reader=reader),
+                    self.assertRaisesRegex(InputError, "could not parse calendar"),
+                ):
+                    reader(data)
+
     def test_cli_reports_parser_error_event_positions_and_counts(self):
         with tempfile.TemporaryDirectory() as d:
             clean = Path(d) / "clean.ics"

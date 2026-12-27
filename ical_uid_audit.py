@@ -84,13 +84,16 @@ def _values(event, name):
 
 
 def _calendar(data: bytes) -> Calendar:
+    if b"\0" in data:
+        raise InputError("could not parse calendar")
     try:
         # RFC 5545 §3.1: unfold octets before decoding a split UTF-8 sequence.
         if not data.isascii():
             data = FOLD.sub(b"", data)
-        calendar = Calendar.from_ical(data)
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as exc:
-        raise InputError("could not parse calendar") from exc
+        # Do not let a lossy decode silently change an event's identity.
+        calendar = Calendar.from_ical(data.decode("utf-8-sig"))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+        raise InputError("could not parse calendar") from None
     if calendar.name != "VCALENDAR" or calendar.errors:
         raise InputError("expected one readable VCALENDAR without parser errors")
     return calendar
