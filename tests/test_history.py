@@ -275,6 +275,17 @@ class HistoryTest(unittest.TestCase):
         with contextlib.chdir(self.root):
             relative = self.feed.relative_to(self.root)
             self.assertEqual(self.report("--ref", "pages", feed=relative)[0], 0)
+            self.assertEqual(self.report("--ref", "pages", feed=self.feed)[0], 0)
+
+    def test_ref_reads_a_bare_repository(self):
+        self.feed = self.root / "refs" / "feed.ics"
+        first = self.commit(calendar(LUNCH))
+        second = self.commit(calendar(MOVED))
+        bare = self.root.parent / "bare"
+        self.git("clone", "-q", "--bare", str(self.root), str(bare))
+        with contextlib.chdir(bare):
+            code, report = self.report("--ref=main", feed=Path("refs/feed.ics"))
+        self.assertEqual((code, report["revisions"]), (1, [second, first]))
 
     def test_file_name_is_not_a_pattern(self):
         self.feed = self.feed.with_name("[ab].ics")

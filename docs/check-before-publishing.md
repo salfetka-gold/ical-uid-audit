@@ -16,7 +16,7 @@ ical-uid-audit history --changes --revisions 2 --allow-first -- dist/calendar.ic
 ```
 
 - Without `--ref`, a changed working file is the newest version, even if the file was deleted at `HEAD` and the candidate matches an older version. If the file matches `HEAD` (ignoring CRLF/LF differences), the newest version is the committed one.
-- Use `--ref origin/gh-pages` (or the action's `ref`) only for committed versions after fetching that branch. It ignores the working file, and the feed must exist at the selected commit.
+- Use `--ref origin/gh-pages` (or the action's `ref`) only for committed versions after fetching that branch. It ignores the working file, and the feed must exist at the selected commit. In a bare repository, run from its root and use `--ref` with a path relative to that root.
 - The check walks first-parent changes to that path, without following renames. It compares adjacent usable versions, skipping older empty or unreadable snapshots and consecutive identical contents. The newest snapshot must be usable.
 - A first publication still checks the newest version for findings. With no findings it passes only with `--allow-first`, which the action always supplies. If there is only one usable version in a shallow clone, the audit exits 2 rather than assuming first publication.
 - Review the match count as well as the exit code. An intentional migration remains visible, even after accepting it, until it leaves the revision window. The CLI defaults to 10 usable versions; the action defaults to 2.

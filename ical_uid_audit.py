@@ -437,19 +437,28 @@ def _git(directory: Path, *args: str) -> subprocess.CompletedProcess:
         raise InputError("Git could not be run for input 1") from None
 
 
+def _history_directory(path: Path) -> Path:
+    return next((parent for parent in path.parents if parent.is_dir()), path)
+
+
 def _versions(path: Path, ref: str | None, *, timestamps: bool = False):
     """Yield the working copy and committed versions of one file, newest first."""
-    directory, name = path.parent, f"./{path.name}"
-    if ref is not None and not directory.is_dir():
-        directory, name = Path(), f"./{path.as_posix()}"
     candidate = None
     if ref is None:
         try:
             candidate = path.read_bytes()
         except OSError:
             raise InputError("input 1 cannot be read") from None
-    if _git(directory, "rev-parse", "--git-dir").returncode:
+    directory = _history_directory(path)
+    repository = _git(directory, "rev-parse", "--is-bare-repository", "--absolute-git-dir")
+    if repository.returncode:
         raise InputError("input 1 is not in a Git repository")
+    bare, _, git_dir = repository.stdout.partition(b"\n")
+    if bare == b"true":
+        directory = Path(os.fsdecode(git_dir.removesuffix(b"\n")))
+        name = Path(os.path.relpath(path, directory)).as_posix()
+    else:
+        name = f"./{path.relative_to(directory).as_posix()}"
 
     start = ref if ref is not None else "HEAD"
     commit = None
@@ -749,7 +758,7 @@ def audit_history(
     if not feeds:
         raise InputError("input 1 has no versions at this commit")
     if len(feeds) < 2:
-        directory = path.parent if path.parent.is_dir() else Path()
+        directory = _history_directory(path)
         shallow = _git(directory, "rev-parse", "--is-shallow-repository")
         if shallow.stdout.strip() == b"true":
             raise InputError(
