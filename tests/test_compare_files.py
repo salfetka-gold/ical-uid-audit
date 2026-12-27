@@ -86,6 +86,24 @@ class CompareFilesTest(unittest.TestCase):
         self.assertEqual((code, err), (2, ''))
         self.assertIn('inconclusive: no comparable events in the two inputs', out)
 
+    def test_zoned_wall_times_at_the_limits_of_the_four_digit_year(self):
+        for old, new, code, eligible in (
+            (';TZID=Etc/GMT-1:00010101T000000', ';TZID=Etc/GMT-1:00010101T000000', 0, 0),
+            (';TZID=America/New_York:99991231T180000',
+             ';TZID=America/New_York:99991231T200000', 1, 3),
+            (';TZID=America/New_York:99991231T210000',
+             ';TZID=America/New_York:99991231T230000', 1, 3),
+        ):
+            with self.subTest(old=old, new=new):
+                self.old.write_bytes(file_bytes(*(event(str(i), str(i), start=old) for i in range(3))))
+                self.new.write_bytes(file_bytes(*(event(str(i), str(i), start=new) for i in range(3))))
+                result, report = self.report()
+                self.assertEqual((result, report['changes']['shift_eligible']), (code, eligible))
+                if code == 1:
+                    self.assertEqual(report['issues'][0]['offsets'], [
+                        {'count': 3, 'offset': 7200, 'unit': 'seconds'},
+                    ])
+
     def test_invalid_or_missing_snapshot_is_not_a_first_release(self):
         for index, path in enumerate((self.old, self.new), 1):
             original = path.read_bytes()

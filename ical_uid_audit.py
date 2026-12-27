@@ -9,7 +9,7 @@ import sys
 import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from functools import lru_cache
 from hashlib import sha256
 from heapq import heappop, heappush
@@ -139,7 +139,11 @@ def _time_type(value):
 def _local_to_utc(value, zone):
     # RFC 5545 Section 3.3.5: take the first occurrence in a fold.
     local = value.replace(tzinfo=zone, fold=0)
-    instant = local.astimezone(UTC)
+    try:
+        instant = local.astimezone(UTC)
+    except OverflowError:
+        # Keep the instant as a fixed-offset time when UTC is outside 1..9999.
+        return local.replace(tzinfo=timezone(local.utcoffset()))
     # In a gap some providers pick the new offset even with fold=0. That
     # instant round-trips to an earlier wall time. Use the old offset instead.
     wall = value.replace(tzinfo=None)
