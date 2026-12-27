@@ -32,7 +32,7 @@ ical-uid-audit history --changes --revisions 2 --allow-first -- dist/calendar.ic
 - Use `--ref origin/gh-pages` (or the action's `ref`) only for committed versions after fetching that branch. It ignores the working file, and the feed must exist at the selected commit. In a bare repository, run from its root and use `--ref` with a path relative to that root.
 - The check walks first-parent changes to that path, without following renames. It compares adjacent usable versions, skipping older empty or unreadable snapshots and consecutive identical contents. The newest snapshot must be usable.
 - With only one usable version, the audit checks that snapshot but cannot compare releases. With no findings it passes with `--allow-first`, which the action always supplies. This also happens on every run if the generated path is ignored and has never been committed; [use two snapshots instead](#when-the-feed-is-not-in-git). If there is only one usable version in a shallow clone, the audit exits 2 rather than assuming first publication.
-- Review the match count as well as the exit code. An intentional migration remains visible, even after accepting it, until it leaves the revision window. The CLI defaults to 10 usable versions; the action defaults to 2.
+- Review match and missing candidate counts even on a pass: one comparable event can be enough. Accepted findings stay visible until they leave the revision window. The CLI defaults to 10 usable versions; the action defaults to 2.
 
 ## Try an intentional removal
 
@@ -59,11 +59,11 @@ The finding still appears, marked `accepted`, and the check exits 0.
 
 In the Action, put the reviewed file in the checkout and set `accept: accept.txt` under the audit step's `with:`. Keep the entry for as long as that finding is still in the revision window. Once the affected pair is outside the window, `unmatched accept entries` is informational, not a failure. Remove the entry after confirming it is no longer needed for any feed using the file.
 
-If a season change blocks the check with `no comparable events`, the report says: “Compare the new feed with the intended schedule. If the replacement is intended, add <fingerprint> to the accept file.” Put that prefix on its own line in `accept.txt` and use `--accept accept.txt` locally or `accept: accept.txt` in the Action. It covers only this replacement; it does not override findings. If you replace the feed on every release (for example, a weekly programme), use `unique` to check for duplicates instead.
+For a season change with `no comparable events`, compare the new feed with the intended schedule. Fix defects before recording the replacement fingerprint: content fixes can change it. If the replacement is intended, add the reported prefix to `accept.txt` as above. It stops matching once the pair is no longer the newest, even if both versions are still in the revision window. Review `missing` findings separately; they have their own fingerprints. For feeds replaced on every release, use `unique` if you only want duplicate checks.
 
 ## When the feed is not in Git
 
-Download the published copy, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading the candidate. `stable --changes` requires ical-uid-audit 1.2.0 or newer. The audit reads only local files and uses the current UTC time as its cutoff. Both files must contain at least one event and end with `END:VCALENDAR` (trailing blank lines are ignored).
+Download the published copy as `old.ics`, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading. To match CI, run from the checkout root with the same candidate path; the OLD filename can differ. `stable --changes` requires ical-uid-audit 1.2.0 or newer. It uses the current UTC time as its cutoff. Both local files must contain events and end with `END:VCALENDAR` (ignoring trailing blank lines).
 
 For Pages, enable GitHub Actions as the Pages source. Set the repository Actions variable `CALENDAR_URL` to the public URL of the `.ics` file, not the Pages homepage, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
 
@@ -116,6 +116,7 @@ jobs:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics
           changes: 'true'
+          # accept: accept.txt
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
@@ -137,4 +138,4 @@ If there is no published copy yet, the `push` trigger cannot supply a baseline. 
 
 Later runs need the published feed to exist at `CALENDAR_URL`. An HTTP error, a file the audit cannot parse, a missing final `END:VCALENDAR` line or a calendar without events stops the job; the audit cannot verify that a valid feed is the latest one from the intended source.
 
-Repeat the check for each feed (one Action step per `previous-file`). To allow an intentional change, review the `OLD -> NEW` finding and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history. Pass the file with `--accept` locally or `accept` in the Action.
+Use one Action step per `previous-file`. For an intentional change, review the finding or replacement and record its fingerprint using the same [accept file rules](contract.md#accept-file) as for Git history. Use `--accept accept.txt` locally. In CI, commit `accept.txt` to the checkout and uncomment `accept: accept.txt` in the audit step.
