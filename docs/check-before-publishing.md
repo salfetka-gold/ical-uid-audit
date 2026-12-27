@@ -59,7 +59,7 @@ The finding still appears, marked `accepted`, and the check exits 0.
 
 In the Action, put the reviewed file in the checkout and set `accept: accept.txt` under the audit step's `with:`. Keep the entry for as long as that finding is still in the revision window. Once the affected pair is outside the window, `unmatched accept entries` is informational, not a failure. Remove the entry after confirming it is no longer needed for any feed using the file.
 
-For a season change with `no comparable events`, compare the new feed with the intended schedule. Fix defects before recording the replacement fingerprint: content fixes can change it. If the replacement is intended, add the reported prefix to `accept.txt` as above. It stops matching once the pair is no longer the newest, even if both versions are still in the revision window. Review `missing` findings separately; they have their own fingerprints. For feeds replaced on every release, use `unique` if you only want duplicate checks.
+For a season change with `no comparable events`, compare the new feed with the intended schedule. Fix defects before recording the replacement fingerprint: content fixes can change it. If the replacement is intended, add the reported prefix to `accept.txt` as above. If the prefix changes every time you rebuild the same release, first keep event and calendar UIDs fixed and remove build times from the feed. It stops matching once the pair is no longer the newest, even if both versions are still in the revision window. Review `missing` findings separately; they have their own fingerprints. For feeds replaced on every release, use `unique` if you only want duplicate checks.
 
 ## When the feed is not in Git
 
