@@ -984,7 +984,26 @@ def _read_input(path, index, parse_input):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    try:
+        try:
+            return _main(argv)
+        finally:
+            sys.stdout.flush()
+    except BrokenPipeError:
+        # Prevent a second failure while Python flushes stdout during shutdown.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        return 2
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def print_help(self, file=None):
+        # argparse may swallow OSError on an unbuffered write.
+        (sys.stdout if file is None else file).write(self.format_help())
+
+
+def _main(argv) -> int:
+    parser = _ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
         choices=["disjoint", "stable", "overlaps", "unique", "history"],

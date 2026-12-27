@@ -19,6 +19,8 @@ Python 3.11 through 3.15 are tested and supported in 1.2.0. New Python versions 
 
 Input, option or parsing errors exit 2 in every mode and do not emit a report. Valid invocations can also exit 2 when inconclusive, as described below. With `--json`, a report, when produced, is one JSON object followed by a newline on stdout. Usage and input diagnostics go to stderr; there is no JSON error envelope. `--help` exits 0 and prints help, not a report.
 
+If stdout's pipe closes before the write completes, the CLI exits 2 without a traceback.
+
 | Mode | 0: pass | 1: findings | 2: invalid or inconclusive |
 | --- | --- | --- | --- |
 | `unique` | No duplicates | At least one duplicate | Empty or invalid feed, wrong input count |

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,29 @@ class AuditTest(unittest.TestCase):
 
 
 class UniqueTest(unittest.TestCase):
+    def test_cli_reports_a_closed_stdout_as_an_output_error(self):
+        cli = Path(__file__).resolve().parents[1] / "ical_uid_audit.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "feed.ics"
+            path.write_bytes(file_bytes(event()))
+            for args in (["unique", "--json", str(path)], ["unique", str(path)], ["--help"]):
+                with self.subTest(args=args):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    try:
+                        result = subprocess.run(
+                            [sys.executable, "-u", str(cli), *args],
+                            stdout=writer,
+                            stderr=subprocess.PIPE,
+                            timeout=15,
+                            check=False,
+                        )
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertNotIn(b"BrokenPipeError", result.stderr)
+                    self.assertNotIn(b"Traceback", result.stderr)
+
     def test_snapshot_modes_never_emit_guessed_tzid_warning(self):
         tzid = "/private/clinic/Europe/Berlin"
         script = Path(__file__).resolve().parents[1] / "ical_uid_audit.py"
