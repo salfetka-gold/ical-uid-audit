@@ -22,13 +22,21 @@ A group can contain many findings; its judgment does not apply to every member. 
 
 ## First runs on 31 other feeds
 
-We used GitHub code and repository searches to select public calendar outputs by topic, not by known audit findings: one `.ics` file per publisher, with at least 10 distinct snapshots in Git. No repository was in both studies. This was not a random sample and excludes feeds without enough history in Git.
+We used GitHub code and repository searches to select public calendar outputs by topic, not by known audit findings: one `.ics` file per publisher, with at least 10 distinct snapshots in Git. None of those repositories were in the first study. This was not a random sample and excludes feeds without enough history in Git.
 
 On the latest saved snapshot of each feed, we ran the [documented release check](check-before-publishing.md#run-the-same-check-locally) with 1.2.0 and no accept file. All 31 runs had an earlier version to compare: 27 passed and 4 would have blocked, all for real UID changes. In one feed, only past events were affected. Replaying the same snapshots with 1.3.1 gave the same exit codes and findings.
 
 Of 1,585 older runs, 304 had findings (exit 1) and 17 could not complete or reach a conclusion (exit 2). Three feeds had findings on every older run tested. Three of the reviewed exit-2 runs were normal changes to the date range, not feed defects.
 
 We reviewed 19 older blocks alongside the latest runs to cover each finding type or inconclusive reason seen per feed. One contained a false `rekeyed` signal in both versions: the old entry kept its UID and URL, but the check matched it to a different entry. In 9 of the 19 older blocks, we could not determine whether at least one reported issue reflected a feed defect. This targeted review does not estimate the false-block rate.
+
+## New releases from the same feeds
+
+We took all available versions the same feeds published in the days after the earlier samples were frozen. The versions were new to the studies, but the feeds were not randomly sampled. Of the 329 feed files we could still read, 81 from 41 repositories had new versions. We ran 1.4.0 without an accept file on 857 distinct pairs, including adjacent versions and comparisons from the saved baseline to the latest version: 806 passed, 48 had findings, and 3 were inconclusive.
+
+All 63 finding groups were reviewed against calendar and commit evidence and judged to be defects: 31 `rekeyed`, 16 `duplicate`, 14 `undefined_timezone`, and 2 `geo`. Findings occurred in 10 feeds from 10 repositories; the same defect can recur across releases.
+
+The review of the 40 passing pairs with the most event edits, from 17 feeds, found removals below threshold in 6 pairs and a single start-time shift in each of 9 pairs. One pair lost two unbounded recurring series; the recurrence count in the summary does not measure schedule changes. The review found no missed change that met the documented rules. It does not estimate how often the check misses a defect, and publisher intent and client behavior were not verified.
 
 ## What did it miss?
 
@@ -53,7 +61,7 @@ The run exited 0 and printed `upcoming 20 | missing candidates 1`. If the missin
 ## What this cannot tell you
 
 - The first study reviewed up to 25 groups per kind, spread across sources rather than in proportion to how often kinds appeared. Each of `shifted`, `geo`, and `undefined_timezone` came from just one source for that kind.
-- AI agents judged the findings from file and commit evidence, leaving 19 of 127 groups unclear in the first study. No publishers were asked to confirm the judgments, and calendar clients were not tested.
+- The findings were judged from file and commit evidence, leaving 19 of 127 groups unclear in the first study. No publishers were asked to confirm the judgments, and calendar clients were not tested.
 - Among 25 green comparisons with substantial edits in the first study, the review found no missed change that met the documented rules. That does not rule out the [misses above](#what-did-it-miss).
 
-Neither study estimates how often your job will fail or how often its findings will be wrong. Before blocking publishing, try the check on your own feed history and review the findings.
+None of these studies estimates how often your job will fail or how often its findings will be wrong. Before blocking publishing, try the check on your own feed history and review the findings.
