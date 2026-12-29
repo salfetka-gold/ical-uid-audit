@@ -2,7 +2,7 @@ name: iCalendar UID audit
 description: Check iCalendar feed snapshots for UID and release changes.
 inputs:
   files:
-    description: Feed paths relative to the checkout, one per line.
+    description: Feed paths or patterns relative to the checkout, one per line.
     required: true
   revisions:
     description: Number of usable versions to check, starting with the newest.

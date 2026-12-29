@@ -11,7 +11,7 @@ If your publishing branch keeps the feed in Git at the same path, set `fetch-dep
   with:
     fetch-depth: 0
 # Generate your feed here.
-- uses: salfetka-gold/ical-uid-audit@v1.4.0
+- uses: salfetka-gold/ical-uid-audit@v1.5.0
   with:
     files: dist/calendar.ics
     changes: 'true'

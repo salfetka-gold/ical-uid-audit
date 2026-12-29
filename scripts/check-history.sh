@@ -15,6 +15,29 @@ changes=${AUDIT_CHANGES-false}
 accept=${AUDIT_ACCEPT-}
 python=${AUDIT_PYTHON-python3}
 
+read_files() {
+    local file
+    while IFS= read -r file; do
+        file=${file%$'\r'}
+        [[ $file =~ [^[:space:]] ]] || continue
+        printf '%s\0' "$file"
+    done <<< "$files"
+}
+
+select_feeds() {
+    local interpreter=$python
+    if [[ -n ${ICAL_UID_AUDIT_TEST_EXECUTABLE-} ]]; then
+        interpreter=${ACTION_TEST_PYTHON:-python3}
+    fi
+    read_files | AUDIT_REF=$ref AUDIT_PREVIOUS_FILE=$previous_file "$interpreter" \
+        "${BASH_SOURCE[0]%/*}/select-feeds.py" "$@"
+}
+
+if [[ ${1-} == --list ]]; then
+    select_feeds --list
+    exit
+fi
+
 case $fail_on_findings in
     true|false) ;;
     *) input_error 'fail-on-findings must be true or false' ;;
@@ -65,13 +88,19 @@ if [[ -z $audit ]]; then
     audit=$venv/bin/ical-uid-audit
 fi
 status_file=$venv/history-status
+selection=$venv/selected-feeds
+if [[ -z $previous_file && ( $files == *'*'* || $files == *'?'* ) ]]; then
+    problem=$(select_feeds 2>&1 >"$selection") || input_error "$problem"
+else
+    read_files | while IFS= read -r -d '' file; do
+        printf '\0\0%s\0' "$file"
+    done > "$selection"
+fi
 
 feed=0
 had_error=0
 had_findings=0
-while IFS= read -r file; do
-    file=${file%$'\r'}
-    [[ $file =~ [^[:space:]] ]] || continue
+while IFS= read -r -d '' origin && IFS= read -r -d '' problem && IFS= read -r -d '' file; do
     feed=$((feed + 1))
 
     if [[ -n $previous_file ]]; then
@@ -93,12 +122,23 @@ while IFS= read -r file; do
         set -- "$@" "$previous_file"
     fi
     status=0
-    # Reset the private status channel for each feed; do not infer it from log text.
-    report=$(ICAL_UID_AUDIT_ACTION_STATUS_FD=3 "$audit" "$@" "$file" \
-        </dev/null 2>&1 3>"$status_file") || status=$?
+    if [[ -n $problem ]]; then
+        report="ical-uid-audit: $problem"
+        status=2
+    else
+        # Reset the private status channel for each feed; do not infer it from log text.
+        report=$(ICAL_UID_AUDIT_ACTION_STATUS_FD=3 "$audit" "$@" "$file" \
+            </dev/null 2>&1 3>"$status_file") || status=$?
+    fi
     printf 'feed %s\n%s\n' "$feed" "$report"
     if [[ -n ${GITHUB_STEP_SUMMARY-} ]]; then
-        printf '### feed %s\n\n```text\n%s\n```\n\n' "$feed" "$report" >> "$GITHUB_STEP_SUMMARY"
+        {
+            printf '### feed %s\n\n' "$feed"
+            if [[ -n $origin ]]; then
+                printf '%s\n\n' "$origin"
+            fi
+            printf '```text\n%s\n```\n\n' "$report"
+        } >> "$GITHUB_STEP_SUMMARY"
     fi
 
     case $status in
@@ -110,7 +150,7 @@ while IFS= read -r file; do
         1) had_findings=1 ;;
         *) had_error=1 ;;
     esac
-done <<< "$files"
+done < "$selection"
 
 if [[ $had_findings == 1 && $fail_on_findings == false ]]; then
     printf '::warning::Calendar UID audit found issues. See the step summary.\n'

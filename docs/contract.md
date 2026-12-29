@@ -6,7 +6,7 @@ The CLI modes, options and defaults, action inputs and defaults, exit decisions,
 
 Readers should ignore unknown JSON keys. New optional, informational keys may appear without changing `format_version`. New checks that can change an exit decision require a new explicit CLI switch and corresponding action opt-in, or a new major release. The meaning of existing check switches, including `--changes`, does not expand silently. Breaking JSON or fingerprint changes require a new `format_version` as well as a major release. Text and diagnostic wording are for people and may change. Internal Python functions are not a public interface.
 
-Python 3.11 through 3.15 are tested and supported in 1.4.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
+Python 3.11 through 3.15 are tested and supported in 1.5.0. New Python versions can be added in a minor release after testing. Dropping a supported version requires advance notice in release notes and a major release, normally after upstream support ends. Install metadata sets the minimum; a newer untested Python may install without being supported. For reproducible runs, pin the parser and time zone data as well as the audit release. Updates to civil time rules and names can change the result of resolving local dates.
 
 ### Before freezing 1.0.0
 
@@ -94,13 +94,19 @@ Replacement and finding digests share the same prefix matching. A replacement en
 
 | Input | Default | Contract |
 | --- | --- | --- |
-| `files` | Required | Checkout-relative feed paths, one per line. Spaces in paths work; whitespace-only lines are ignored. |
+| `files` | Required | Checkout-relative feed paths or patterns, one per line. Spaces in paths work; whitespace-only lines are ignored. |
 | `revisions` | `'2'` | Integer of at least 2 usable versions, newest first. |
 | `ref` | Empty | If set, a commit or branch already available locally; ignores the working file. |
-| `previous-file` | Empty | If set, one checkout-relative path to the previously published file (no `..` components, CR or LF). Requires `changes: 'true'`, exactly one path in `files`, an empty `ref` and the default `revisions: '2'`. The caller downloads the file; the action passes it as OLD and the `files` entry as NEW to `stable --changes`. |
+| `previous-file` | Empty | If set, one checkout-relative path to the previously published file (no `..` components, CR or LF). Requires `changes: 'true'`, exactly one literal path in `files` (no expansion), an empty `ref` and the default `revisions: '2'`. The caller downloads the file; the action passes it as OLD and the `files` entry as NEW to `stable --changes`. |
 | `fail-on-findings` | `'true'` | Lowercase `'true'` or `'false'` only. With `'false'`, findings warn rather than fail; exit 2 still fails. |
 | `changes` | `'false'` | Lowercase `'true'` or `'false'` only. `'true'` enables `--changes` in the selected mode. |
 | `accept` | Empty | One checkout-relative path, used for all feeds. Accept entries are matched independently per feed. |
 | `python` | `python3` | Executable with Python 3.11 or newer. The action installs into a private virtual environment and does not change `PATH`. |
 
 In history mode, the action passes `--allow-first` and checks every listed feed. In both modes it writes numbered summaries. A history check that passes without comparing versions also emits one warning annotation for that feed, including on a real first publication. The action exits 2 if any check is invalid or inconclusive, even if another found issues. Otherwise it exits 1 for unaccepted findings unless warning mode is enabled, and 0 otherwise. It declares no action outputs.
+
+An exact path that exists or is tracked (in the index or either tree used for selection) stays literal. Otherwise, inside the checkout, `*` matches zero or more characters and `?` matches one character, neither crossing `/`. An entire `**` component before the file name matches zero or more directories. Matching is case-sensitive; other characters, including brackets, are literal. Absolute paths and paths with `..` or `.git` components are not expanded.
+
+Patterns match regular files in the candidate or the previous tree. For a working candidate, the previous tree is `HEAD`, which must represent the previous release; new untracked files are selected only if not ignored. With `ref`, the candidate is that commit and the previous tree is its first parent; a shallow boundary hiding that parent is an error. Patterns do not follow symlinks or select files inside nested repositories. A previously published match missing from the candidate, or no match on either side, exits 2 even in warning mode. A rename does not pair two paths.
+
+Lines are processed in input order. Pattern matches are sorted bytewise by path and checked once across patterns, skipping paths listed explicitly anywhere. Literal entries, including duplicates, keep their order. The summary identifies each pattern match by its nonblank input line and sorted match position (before skipping duplicates), without printing paths.

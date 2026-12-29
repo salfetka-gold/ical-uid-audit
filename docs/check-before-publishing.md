@@ -6,7 +6,11 @@ Run the Action on Linux or macOS with Python 3.11–3.15. Set `fetch-depth: 0` o
 
 Generate the candidate at the same path as the last published snapshot in Git. Run the audit before the first commit or upload, including an artifact upload in an earlier job. If one script generates and commits the feed in the same step, split generation and publication into separate steps with the audit between them. Keep the published snapshot at that path in Git for the next run.
 
-`files` takes literal paths relative to the checkout, not patterns such as `dist/*.ics`. For multiple feeds, use a YAML `files: |` block with one path per line. The job summary numbers the nonblank entries in the order listed, without showing their paths. For an unreadable feed, check that the generator wrote the corresponding file in the checkout and that the audit can read it. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
+For one feed, set `files: dist/calendar.ics`. For a fixed list, use a YAML `files: |` block with one checkout-relative path per line. If a feed is unreadable, check that the generator wrote it and the audit can read it.
+
+For a changing set of feeds, use `files: 'calendars/*.ics'` (or `'calendars/**/*.ics'` to include subdirectories). Match only the paths this job publishes. When a line expands as a pattern, a match from the previous Git release must still be a regular file in the candidate; a stale regular file still counts as present. See the [action inputs](contract.md#action-inputs) for when an entry stays literal, how matches are selected, and the warning-mode rules.
+
+The summary numbers feeds without printing paths. Pattern matches also show the input line and match position. To see the paths, run `AUDIT_FILES='calendars/*.ics' bash /path/to/ical-uid-audit/scripts/check-history.sh --list` locally using the Action's source at the same release and the feed checkout at the same `HEAD` with the same generated files. Use the same `AUDIT_REF` if the workflow sets `ref`.
 
 ### When a shallow checkout is enough
 
@@ -123,7 +127,7 @@ jobs:
             mv .uid-audit/old.ics.download .uid-audit/old.ics
           fi
       - name: Audit candidate
-        uses: salfetka-gold/ical-uid-audit@v1.4.0
+        uses: salfetka-gold/ical-uid-audit@v1.5.0
         with:
           files: site/calendar.ics
           previous-file: .uid-audit/old.ics

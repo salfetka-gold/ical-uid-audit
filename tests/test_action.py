@@ -164,6 +164,131 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(result.stdout.count("history | versions 2 | findings 0"), 2)
         self.assertEqual(self.summary.read_text().count("### feed "), 2)
 
+    def test_patterns_check_the_union_and_warn_only_for_new_feeds(self):
+        self.commit(LUNCH, file="a removed.ics")
+        self.commit(LUNCH, file="b kept.ics")
+        self.git("rm", "-q", "a removed.ics")
+        (self.repo / "b kept.ics").write_bytes(calendar(LUNCH, TALK))
+        (self.repo / "c new.ics").write_bytes(calendar(LUNCH))
+        result = self.run_script(AUDIT_FILES="?.ics\n[?]*.other\n*.ics", AUDIT_FAIL_ON_FINDINGS="false")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertIn(SINGLE_VERSION_WARNING.format(5), result.stdout)
+        summary = self.summary.read_text()
+        self.assertIn("### feed 3\n\nInput 3, match 1.\n", summary)
+        self.assertIn("previously published feed is missing", summary)
+        self.assertIn("no feed matches", summary)
+        self.assertIn("history | versions 2 | findings 0", summary)
+        for path in ("a removed.ics", "b kept.ics", "c new.ics", "[?]*.other"):
+            self.assertNotIn(path, result.stdout + summary)
+
+    def test_pattern_order_reserves_literals_and_deduplicates_only_matches(self):
+        for name, old, new in (("--dash.ics", LUNCH, MOVED), ("a.ics", LUNCH, LUNCH), ("b.ics", TALK, TALK)):
+            self.commit(old, file=name)
+            (self.repo / name).write_bytes(calendar(new, ("new", "New", "20990102")))
+        result = self.run_script(AUDIT_FILES="\n*.ics\n ./not-a-path.ics\n?.ics\n./a.ics\na.ics")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        summary = self.summary.read_text()
+        self.assertEqual(summary.count("### feed "), 5)
+        self.assertIn("### feed 1\n\nInput 1, match 1.", summary)
+        self.assertIn("### feed 2\n\nInput 1, match 3.", summary)
+        self.assertIn("### feed 4\n\n```text", summary)
+        self.assertIn("### feed 5\n\n```text", summary)
+        self.assertEqual(result.stdout.count("history | versions 2 | findings 0"), 3)
+        self.assertIn("matched 1 | rekeyed 1", result.stdout)
+
+    def test_metacharacter_literals_win_even_if_deleted_from_checkout(self):
+        literal = "calendar?.ics"
+        neighbor = "calendar1.ics"
+        self.commit(LUNCH, file=literal)
+        self.commit(LUNCH, file=neighbor)
+        self.commit(LUNCH, TALK, file=literal)
+        self.assertEqual(self.run_script(AUDIT_FILES=literal).returncode, 0)
+        self.git("--literal-pathspecs", "rm", "-q", "--", literal)
+        self.summary.unlink()
+        result = self.run_script(AUDIT_FILES=literal)
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertIn("input 1 cannot be read", result.stdout)
+        self.assertNotIn("Input 1, match", self.summary.read_text())
+        self.summary.unlink()
+        self.assertEqual(self.run_script(AUDIT_FILES=literal, AUDIT_REF="HEAD").returncode, 0)
+
+    def test_patterns_match_full_components_and_recursive_directories(self):
+        paths = ("feeds/top.ics", "feeds/team/a [u].ics", "feeds/team/old/b.ics", "other/skip.ics")
+        for name in paths:
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            self.commit(LUNCH, file=name)
+        for pattern, count in (("feeds/*.ics", 1), ("feeds/te?m/* [u].ics", 1), ("feeds/**/*.ics", 3)):
+            with self.subTest(pattern=pattern):
+                self.summary.unlink(missing_ok=True)
+                result = self.run_script(AUDIT_FILES=pattern)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(self.summary.read_text().count("### feed "), count)
+
+    def test_patterns_do_not_select_ignored_files_or_follow_symlinks(self):
+        self.commit(LUNCH, file="published.ics")
+        (self.repo / "published.ics").unlink()
+        outside = self.repo.parent / "outside.ics"
+        outside.write_bytes(calendar(LUNCH))
+        (self.repo / "published.ics").symlink_to(outside)
+        (self.repo / "linked.ics").symlink_to(outside)
+        (self.repo / "linked-dir").symlink_to(outside.parent, target_is_directory=True)
+        (self.repo / ".gitignore").write_text("ignored.ics\n")
+        (self.repo / "ignored.ics").write_bytes(calendar(LUNCH))
+        (self.repo / "new.ics").write_bytes(calendar(LUNCH))
+        result = self.run_script(AUDIT_FILES="**/*.ics\n../*.ics")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertIn("previously published feed is missing or not a regular file", result.stdout)
+        self.assertIn(SINGLE_VERSION_WARNING.format(1), result.stdout)
+        self.assertEqual(self.summary.read_text().count("### feed "), 3)
+        self.assertNotIn("outside.ics", result.stdout + self.summary.read_text())
+
+    def test_ref_patterns_use_only_selected_tree_and_its_first_parent(self):
+        self.commit(LUNCH, file="old.ics")
+        self.commit(LUNCH, file="kept.ics")
+        self.git("checkout", "-qb", "published")
+        self.git("rm", "-q", "old.ics")
+        self.commit(LUNCH, TALK, file="kept.ics")
+        self.git("checkout", "-q", "main")
+        self.commit(LUNCH, file="elsewhere.ics")
+        result = self.run_script(AUDIT_FILES="*.ics", AUDIT_REF="published")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertIn("history | versions 2 | findings 0", result.stdout)
+        self.assertIn("previously published feed is missing", result.stdout)
+        self.assertEqual(self.summary.read_text().count("### feed "), 2)
+        clone = self.repo.parent / "shallow"
+        self.git("clone", "-q", "--depth", "1", "--branch", "published", self.repo.as_uri(), str(clone))
+        self.repo = clone
+        result = self.run_script(AUDIT_FILES="*.ics", AUDIT_REF="HEAD")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("shallow", result.stdout + result.stderr)
+
+    def test_previous_file_keeps_metacharacters_literal(self):
+        (self.repo / "old.ics").write_bytes(calendar(LUNCH))
+        (self.repo / "new?.ics").write_bytes(calendar(LUNCH, TALK))
+        (self.repo / "new1.ics").write_bytes(calendar(TALK))
+        inputs = dict(AUDIT_PREVIOUS_FILE="old.ics", AUDIT_CHANGES="true")
+        self.assertEqual(self.run_script(AUDIT_FILES="new?.ics", **inputs).returncode, 0)
+        self.assertEqual(self.run_script(AUDIT_FILES="*.ics", **inputs).returncode, 2)
+
+    def test_local_list_identifies_a_removed_feed_without_printing_paths_in_ci(self):
+        self.commit(LUNCH, file="season-2025.ics")
+        self.git("rm", "-q", "season-2025.ics")
+        (self.repo / "season-2026.ics").write_bytes(calendar(LUNCH))
+        options = {"AUDIT_FILES": "\nseason-????.ics\r\n"}
+        result = self.run_script(**options)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(SINGLE_VERSION_WARNING.format(2), result.stdout)
+        summary = self.summary.read_text()
+        self.assertIn("### feed 1\n\nInput 1, match 1.", summary)
+        self.assertNotIn("season-2025.ics", result.stdout + summary)
+        listed = subprocess.run(
+            [os.environ.get("ACTION_TEST_BASH", "bash"), str(SCRIPT), "--list"],
+            cwd=self.repo, env={**self.env, **options}, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual((listed.returncode, listed.stderr), (0, ""))
+        self.assertIn("feed 1: 'season-2025.ics' Input 1, match 1.", listed.stdout)
+        self.assertIn("feed 2: 'season-2026.ics' Input 1, match 2.", listed.stdout)
+
     def test_bad_fail_on_findings(self):
         for bad in ("False", "yes", ""):
             with self.subTest(bad=bad):
