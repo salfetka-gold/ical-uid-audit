@@ -4,13 +4,12 @@ Check your `.ics` feed before publishing. Catch duplicate event identities and U
 
 ## Add the GitHub Action
 
-Use this example when your publishing branch keeps previous releases of the feed in Git at the same path. In your publishing job on Linux or macOS, check out the full history and run the audit after generating the candidate but before committing or publishing it. Use a path relative to the checkout.
+Use this example when your publishing branch keeps previous releases of the feed in Git at the same path. In your publishing job on Linux or macOS, set `fetch-depth` on the existing checkout and run the audit after generating the candidate but before committing or publishing it. Keep the checkout's version, branch and authentication settings: the audit doesn't need credentials, but a later `git push` may depend on the credentials saved by checkout. In a read-only job, you can set `persist-credentials: false`. Use a path relative to the checkout.
 
 ```yaml
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-    persist-credentials: false
 # Generate your feed here.
 - uses: salfetka-gold/ical-uid-audit@v1.4.0
   with:
