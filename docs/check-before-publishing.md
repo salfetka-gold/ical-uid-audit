@@ -6,6 +6,12 @@ Give the audit job `contents: read` permission and keep publishing permissions s
 
 For multiple feeds use a YAML `files: |` block with one checkout-relative path per line. The job summary numbers the nonblank entries in the order listed, without showing their paths. For an unreadable feed, check that the generator wrote the corresponding file in the checkout and that the audit can read it. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
 
+### When a shallow checkout is enough
+
+With the default `revisions: '2'`, the existing depth-1 checkout can suffice: `HEAD` must contain the last published, usable feed at the same path, and the generated file must differ from that copy (a line-ending-only change does not count). The uncommitted candidate and the `HEAD` copy supply both snapshots. No extra checkout or Action input is needed.
+
+If the job audits even on no-change runs, or checks a list that includes unchanged files, use `fetch-depth: 0` on the existing checkout. A depth-1 clone has no earlier snapshot to compare with an unchanged file, so the Action exits 2. Alternatively, if an existing publication gate already skips unchanged runs for one feed, put the audit behind that same gate and before the commit or upload. Keep full history when the `HEAD` copy may be absent or unusable and there are older usable versions. For a new path or a feed published outside that checkout, a deeper fetch does not give you the previous release at the new path: use `previous-file` with the actual earlier published snapshot.
+
 ## Run the same check locally
 
 Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.4.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.4.0), and pip verifies its SHA-256. Dependencies are resolved at install time.

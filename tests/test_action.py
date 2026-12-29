@@ -93,6 +93,29 @@ class ActionTest(unittest.TestCase):
             "### feed 1\n\n```text\nhistory | versions 2 | findings 0", self.summary.read_text()
         )
 
+    def test_depth_one_needs_a_changed_candidate_for_each_feed(self):
+        unchanged = "unchanged.ics"
+        self.commit(LUNCH, file=unchanged)
+        self.commit(LUNCH)
+        self.commit(LUNCH, TALK, file=unchanged)
+        self.commit(LUNCH, TALK)
+        clone = self.repo.parent / "shallow"
+        self.git("clone", "-q", "--depth", "1", self.repo.as_uri(), str(clone))
+        self.repo = clone
+        files = f"{self.feed}\n{unchanged}"
+        (clone / self.feed).write_bytes(calendar(LUNCH, TALK, ("new", "New", "20990102")))
+        self.assertEqual(self.run_script(AUDIT_CHANGES="true").returncode, 0)
+        self.summary.unlink()
+        mixed = self.run_script(AUDIT_FILES=files, AUDIT_CHANGES="true")
+        self.assertEqual(mixed.returncode, 2)
+        self.assertIn("history | versions 2 | findings 0", mixed.stdout)
+        self.assertIn("a shallow clone hides earlier versions", mixed.stdout)
+        self.git("fetch", "-q", "--unshallow", "origin")
+        self.summary.unlink()
+        full = self.run_script(AUDIT_FILES=files, AUDIT_CHANGES="true")
+        self.assertEqual((full.returncode, full.stderr), (0, ""))
+        self.assertEqual(full.stdout.count("history | versions 2 | findings 0"), 2)
+
     def test_finding_fails_by_default(self):
         self.commit(LUNCH)
         self.commit(MOVED)

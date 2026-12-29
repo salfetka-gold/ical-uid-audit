@@ -19,6 +19,8 @@ Use this example when your publishing branch keeps previous releases of the feed
 
 If `dist/calendar.ics` is generated but never committed, the example only checks the candidate, not what changed since publication. The step warns when it passes without comparing two versions. [Compare with a downloaded copy instead](docs/check-before-publishing.md#when-the-feed-is-not-in-git).
 
+Already using a shallow checkout? [Keep it only when the working candidate and the checked-out release supply both snapshots](docs/check-before-publishing.md#when-a-shallow-checkout-is-enough).
+
 When a candidate drops its only upcoming event but keeps the past events, the step exits 1. The job summary includes a finding like this:
 
 ```text
