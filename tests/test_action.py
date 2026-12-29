@@ -212,6 +212,16 @@ class ActionTest(unittest.TestCase):
         self.summary.unlink()
         self.assertEqual(self.run_script(AUDIT_FILES=literal, AUDIT_REF="HEAD").returncode, 0)
 
+    def test_existing_pattern_name_prevents_expansion(self):
+        self.commit(LUNCH, file="removed.ics")
+        (self.repo / "removed.ics").unlink()
+        (self.repo / "*.ics").write_bytes(calendar(LUNCH))
+        result = self.run_script(AUDIT_FILES="*.ics")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        summary = self.summary.read_text()
+        self.assertEqual(summary.count("### feed "), 1)
+        self.assertNotIn("Input 1, match", summary)
+
     def test_patterns_match_full_components_and_recursive_directories(self):
         paths = ("feeds/top.ics", "feeds/team/a [u].ics", "feeds/team/old/b.ics", "other/skip.ics")
         for name in paths:
@@ -241,6 +251,34 @@ class ActionTest(unittest.TestCase):
         self.assertIn(SINGLE_VERSION_WARNING.format(1), result.stdout)
         self.assertEqual(self.summary.read_text().count("### feed "), 3)
         self.assertNotIn("outside.ics", result.stdout + self.summary.read_text())
+
+    def test_patterns_report_invalid_published_feeds_also_listed_literally(self):
+        published = self.repo / self.feed
+        self.commit(LUNCH)
+        self.commit(LUNCH, TALK)
+        self.commit(LUNCH, TALK, file="target.ics")
+        published.unlink()
+        published.symlink_to("target.ics")
+        self.assertEqual(self.run_script().returncode, 0)  # Literal-only 1.x behavior.
+
+        problem = "previously published feed is missing or not a regular file"
+        for kind in ("symlink", "missing", "directory", "fifo"):
+            if kind == "missing":
+                published.unlink()
+            elif kind == "directory":
+                published.mkdir()
+            elif kind == "fifo":
+                published.rmdir()
+                os.mkfifo(published)
+            for files, line in ((f"*.ics\n{self.feed}", 1), (f"./{self.feed}\n*.ics", 2)):
+                with self.subTest(kind=kind, line=line):
+                    self.summary.unlink()
+                    result = self.run_script(AUDIT_FILES=f"{files}\np*.ics", AUDIT_FAIL_ON_FINDINGS="false")
+                    self.assertEqual((result.returncode, result.stderr), (2, ""))
+                    summary = self.summary.read_text()
+                    self.assertEqual(summary.count(problem), 1)
+                    self.assertIn(f"Input {line}, match 1.", summary)
+                    self.assertEqual(summary.count("### feed "), 2)
 
     def test_ref_patterns_use_only_selected_tree_and_its_first_parent(self):
         self.commit(LUNCH, file="old.ics")

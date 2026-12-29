@@ -109,21 +109,33 @@ def select(lines, ref):
         candidates = {p for p, mode in tip_tree.items() if mode in regular}
     else:
         candidates = index | set(records(git("ls-files", "-z", "--others", "--exclude-standard")))
+
+    def is_available(name):
+        return name in candidates and (ref or is_candidate(name))
+
     names = sorted(candidates | published, key=os.fsencode)
-    seen = {p.as_posix() for p, expand in zip(paths, possible) if not expand}
+    matchers = {p: pattern(p) for p, expand in zip(paths, possible) if expand and p.name != "**"}
+    literals = {p.as_posix() for p, expand in zip(paths, possible) if not expand}
+    # Report these under the matching pattern, without opening a non-regular literal.
+    unavailable_literals = {
+        name for name in literals & published
+        if any(match(name) for match in matchers.values()) and not is_available(name)
+    }
+    seen = literals - unavailable_literals
     for number, (line, path, expand) in enumerate(zip(lines, paths, possible), 1):
         if not expand:
-            yield "", "", line
+            if path.as_posix() not in unavailable_literals:
+                yield "", "", line
             continue
         if path.name == "**":
             yield f"Input {number}.", "** must be followed by a file name pattern", ""
             continue
-        match = pattern(path)
+        match = matchers[path]
         position = 0
         for name in names:
             if not match(name):
                 continue
-            available = name in candidates and (ref or is_candidate(name))
+            available = is_available(name)
             if not available and name not in published:
                 continue
             position += 1
