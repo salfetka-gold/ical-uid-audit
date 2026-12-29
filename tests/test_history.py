@@ -685,6 +685,20 @@ class HistoryTest(unittest.TestCase):
             1,
         )
 
+    def test_history_text_limits_recurrence_counter_to_upcoming_status(self):
+        recurrence = {"start": ";VALUE=DATE:20260831", "extra": "RRULE:FREQ=WEEKLY\n"}
+        keep = event("keep", "A", **recurrence)
+        self.release(keep, event("gone", "B", **recurrence))
+        self.release(keep)
+        code, report = self.report("--changes", "--revisions=2")
+        self.assertEqual((code, report["issues"]), (0, []))
+        counts = report["comparisons"][0]["changes"]
+        self.assertEqual((counts["upcoming"], counts["missing"], counts["shift_eligible"]), (2, 1, 0))
+        self.assertEqual(counts["recurrences_not_judged"], 0)
+        code, out, err = self.run_cli("--changes", "--revisions=2")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("older recurrences with unknown upcoming status 0", out)
+
     def test_missing_unbounded_series_with_unresolved_tzid(self):
         past = event("keep", start=";VALUE=DATE:20260831")
         series = event(

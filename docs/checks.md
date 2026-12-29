@@ -30,7 +30,7 @@ In grouped `history` output (`--changes` or `--accept`) and `stable --changes` o
 
 For comparisons, the cutoff is the newer Git version's committer time, or the current UTC time for a working candidate or two local snapshots. All-day events use the UTC cutoff date and floating times use the UTC clock without its zone. Unresolved starts cannot establish a shift or an upcoming start. An unbounded RRULE still counts as upcoming, and a comparable `UNTIL` can bound a series. `COUNT` and schedules that require expansion are counted but not judged. `unresolved_start_timezones` describes start-time resolution for comparisons, not all missing definitions.
 
-Recurrence schedules are not compared. A series that moves by an hour, changes its interval or loses its `RRULE` under the same identity can pass. “recurrences not judged” in the summary counts only older entries whose upcoming dates `missing` could not establish, so 0 does not mean that the schedules were compared.
+Recurrence schedules are not compared. A series that moves by an hour, changes its interval or loses its `RRULE` under the same identity can pass. “older recurrences with unknown upcoming status” counts entries for which `missing` could not tell whether an occurrence is upcoming, so 0 does not mean that the schedules were compared.
 
 Only VEVENTs are audited. Neither this check nor the others validate every iCalendar rule or prove that the feed contains every event from its source.
 

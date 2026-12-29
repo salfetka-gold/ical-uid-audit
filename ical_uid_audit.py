@@ -993,7 +993,7 @@ def _render_changes(counts):
         f"upcoming {counts['upcoming']} | missing candidates {counts['missing']}"
         f" | shift eligible {counts['shift_eligible']}"
         f" | value type changes {counts['value_type_changes']}"
-        f" | recurrences not judged {counts['recurrences_not_judged']}"
+        f" | older recurrences with unknown upcoming status {counts['recurrences_not_judged']}"
     )
 
 
