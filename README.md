@@ -4,7 +4,7 @@ Check your `.ics` feed before publishing. Catch duplicate event identities and U
 
 ## Add the GitHub Action
 
-Use this example when your publishing branch keeps previous releases of the feed in Git at the same path. In your publishing job on Linux or macOS, set `fetch-depth` on the existing checkout and run the audit after generating the candidate but before committing or publishing it. Keep the checkout's version, branch and authentication settings: the audit doesn't need credentials, but a later `git push` may depend on the credentials saved by checkout. In a read-only job, you can set `persist-credentials: false`. Use a path relative to the checkout.
+If your publishing branch keeps the feed in Git at the same path, set `fetch-depth: 0` on your existing checkout. Keep its version, branch and credentials so your push still works. Run the audit after generation and before the first commit or upload.
 
 ```yaml
 - uses: actions/checkout@v7
@@ -19,7 +19,7 @@ Use this example when your publishing branch keeps previous releases of the feed
 
 If `dist/calendar.ics` is generated but never committed, the example only checks the candidate, not what changed since publication. The step warns when it passes without comparing two versions. [Compare with a downloaded copy instead](docs/check-before-publishing.md#when-the-feed-is-not-in-git).
 
-Already using a shallow checkout? [Keep it only when the working candidate and the checked-out release supply both snapshots](docs/check-before-publishing.md#when-a-shallow-checkout-is-enough).
+Already using a shallow checkout? [See when it has enough history to compare two versions](docs/check-before-publishing.md#when-a-shallow-checkout-is-enough).
 
 When a candidate drops its only upcoming event but keeps the past events, the step exits 1. The job summary includes a finding like this:
 

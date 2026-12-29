@@ -2,15 +2,19 @@
 
 ## When the feed is in Git
 
-Give the audit job `contents: read` permission and keep publishing permissions separate. Use Python 3.11–3.15 on the runner. Check out the publishing branch with full history, generate the candidate at the same path as the last committed feed, and run the audit before uploading or committing it. Keep the published snapshot at that path in Git for the next run.
+Run the Action on Linux or macOS with Python 3.11–3.15. Set `fetch-depth: 0` on the existing checkout of the publishing branch, and keep its version, branch and authentication settings. The audit doesn't need credentials, but a later `git push` may use the credentials saved by checkout. In a separate read-only job, use `contents: read` and `persist-credentials: false`; don't copy those settings into a job that needs to push.
 
-For multiple feeds use a YAML `files: |` block with one checkout-relative path per line. The job summary numbers the nonblank entries in the order listed, without showing their paths. For an unreadable feed, check that the generator wrote the corresponding file in the checkout and that the audit can read it. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
+Generate the candidate at the same path as the last published snapshot in Git. Run the audit before the first commit or upload, including an artifact upload in an earlier job. If one script generates and commits the feed in the same step, split generation and publication into separate steps with the audit between them. Keep the published snapshot at that path in Git for the next run.
+
+`files` takes literal paths relative to the checkout, not patterns such as `dist/*.ics`. For multiple feeds, use a YAML `files: |` block with one path per line. The job summary numbers the nonblank entries in the order listed, without showing their paths. For an unreadable feed, check that the generator wrote the corresponding file in the checkout and that the audit can read it. The [action inputs](contract.md#action-inputs) describe the defaults and warning mode.
 
 ### When a shallow checkout is enough
 
 With the default `revisions: '2'`, the existing depth-1 checkout can suffice: `HEAD` must contain the last published, usable feed at the same path, and the generated file must differ from that copy (a line-ending-only change does not count). The uncommitted candidate and the `HEAD` copy supply both snapshots. No extra checkout or Action input is needed.
 
-If the job audits even on no-change runs, or checks a list that includes unchanged files, use `fetch-depth: 0` on the existing checkout. A depth-1 clone has no earlier snapshot to compare with an unchanged file, so the Action exits 2. Alternatively, if an existing publication gate already skips unchanged runs for one feed, put the audit behind that same gate and before the commit or upload. Keep full history when the `HEAD` copy may be absent or unusable and there are older usable versions. For a new path or a feed published outside that checkout, a deeper fetch does not give you the previous release at the new path: use `previous-file` with the actual earlier published snapshot.
+If the job also checks unchanged files, use `fetch-depth: 0`. With depth 1, an unchanged candidate and `HEAD` are the same snapshot, so the Action exits 2. If your job already skips publishing an unchanged feed, you can audit only on the branch of the workflow that publishes it, before the commit or upload.
+
+Keep full history if the `HEAD` copy can be absent or unusable but there are older usable versions at the same path. If the feed moved or the published copy isn't kept in this checkout, [use the previous published file](#when-the-feed-is-not-in-git) instead.
 
 ## Run the same check locally
 
@@ -70,6 +74,8 @@ For a season change with `no comparable events`, compare the new feed with the i
 ## When the feed is not in Git
 
 Download the published copy as `old.ics`, then run `ical-uid-audit stable --changes -- old.ics site/calendar.ics` before uploading. To match CI, run from the checkout root with the same candidate path; the OLD filename can differ. `stable --changes` requires ical-uid-audit 1.2.0 or newer. It uses the current UTC time as its cutoff. Both local files must contain events and end with `END:VCALENDAR` (ignoring trailing blank lines).
+
+If a variant is published only as a release asset, set `previous-file` to a downloaded copy of that same variant from the previous release, not to a different variant stored in Git.
 
 For Pages, enable GitHub Actions as the Pages source. Set the repository Actions variable `CALENDAR_URL` to the public URL of the `.ics` file, not the Pages homepage, and replace `./build-calendar.sh` with your generator for `site/calendar.ics`. The downloaded copy stays outside `site`.
 
