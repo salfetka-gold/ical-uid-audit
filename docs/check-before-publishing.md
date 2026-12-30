@@ -22,12 +22,12 @@ Keep full history if the `HEAD` copy can be absent or unusable but there are old
 
 ## Run the same check locally
 
-Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.4.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.4.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
+Use a supported [Python version](contract.md#compatibility-policy) to create a virtual environment. The command below installs the [published `1.5.0` wheel](https://github.com/salfetka-gold/ical-uid-audit/releases/tag/v1.5.0), and pip verifies its SHA-256. Dependencies are resolved at install time.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.4.0/ical_uid_audit-1.4.0-py3-none-any.whl#sha256=5144a036d7a9d4352ced307c7a7e318874cb175c2d1e2d6d1d302c2ebe9a1fee'
+python -m pip install 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v1.5.0/ical_uid_audit-1.5.0-py3-none-any.whl#sha256=ee61fffb9bad49f6bfe397ba3cf00fa75711003b90f915f738451ce0c1fda15c'
 ```
 
 To check one generated or downloaded file for duplicate identities, use `unique`. It does not need Git or an earlier snapshot. Replace `dist/calendar.ics` with your file's path:
